@@ -110,8 +110,8 @@ Focus on:
 ## Tests
 
 When writing or modifying tests (mock executor / HTTP stub / strategy graph tests / JSON
-encoding tricks / serialization cases), read docs/testing-guide.md first; its file list and
-patterns are authoritative.
+encoding tricks / serialization cases), follow the patterns in the existing test sources
+(`RequestInterceptorsTest`, `ReasoningRetryStubGatewayTest`, `ScoopManifestGeneratorMockTest`).
 
 ## Reference Projects
 - koog: C:\src\kotlin\koog
