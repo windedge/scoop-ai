@@ -1,7 +1,6 @@
 package com.scoopai.tools.llm
 
 import ai.koog.http.client.KoogHttpClient
-import ai.koog.http.client.java.JavaKoogHttpClient
 import ai.koog.prompt.executor.clients.anthropic.AnthropicClientSettings
 import ai.koog.prompt.executor.clients.anthropic.AnthropicLLMClient
 import ai.koog.prompt.executor.clients.deepseek.DeepSeekClientSettings
@@ -23,6 +22,7 @@ import ai.koog.prompt.llm.LLModel
 import com.scoopai.core.llm.HttpRetryConfig
 import com.scoopai.core.llm.KoogCompat
 import com.scoopai.core.llm.InterceptingHttpClient
+import com.scoopai.tools.http.ProxyConfig
 import kotlinx.serialization.json.Json
 
 @OptIn(kotlin.time.ExperimentalTime::class)
@@ -51,7 +51,7 @@ object LlmProviderFactory {
      * headers, and we only decorate the client they would have created. This
      * keeps the engine free of any knowledge about the provider internals.
      */
-    private fun retryingHttpClientFactory(): KoogHttpClient.Factory = object : KoogHttpClient.Factory {
+    private fun retryingHttpClientFactory(proxy: ProxyConfig): KoogHttpClient.Factory = object : KoogHttpClient.Factory {
         override fun create(
             clientName: String,
             baseUrl: String,
@@ -62,7 +62,7 @@ object LlmProviderFactory {
             socketTimeoutMillis: Long,
             json: Json,
         ): KoogHttpClient = retryingHttpClient(
-            delegate = JavaKoogHttpClient.Factory().create(
+            delegate = ProxiedKoogHttpClientFactory(proxy).create(
                 clientName = clientName,
                 baseUrl = baseUrl,
                 headers = headers,
@@ -81,17 +81,23 @@ object LlmProviderFactory {
      * OpenAI-family clients always use the explicit Java HTTP factory so SPI
      * auto-resolution does not break when both Java and Ktor clients are present.
      */
-    fun create(provider: String, apiKey: String, baseUrl: String? = null, modelName: String? = null): PromptExecutor = when (provider) {
+    fun create(
+        provider: String,
+        apiKey: String,
+        baseUrl: String? = null,
+        modelName: String? = null,
+        proxy: ProxyConfig = ProxyConfig.DEFAULT,
+    ): PromptExecutor = when (provider) {
         "deepseek" -> {
             val settings = DeepSeekClientSettings(baseUrl = resolveBaseUrl("deepseek", baseUrl))
-            val baseClient = javaHttpClient(apiKey, settings, "DeepSeekLLMClient")
+            val baseClient = javaHttpClient(apiKey, settings, "DeepSeekLLMClient", proxy)
             MultiLLMPromptExecutor(
                 DeepSeekLLMClient(settings = settings, httpClient = retryingHttpClient(delegate = baseClient))
             )
         }
         "openai" -> {
             val settings = OpenAIClientSettings(baseUrl = resolveBaseUrl("openai", baseUrl))
-            val baseClient = javaHttpClient(apiKey, settings, "OpenAILLMClient")
+            val baseClient = javaHttpClient(apiKey, settings, "OpenAILLMClient", proxy)
             MultiLLMPromptExecutor(
                 OpenAILLMClient(settings = settings, httpClient = retryingHttpClient(delegate = baseClient))
             )
@@ -102,19 +108,19 @@ object LlmProviderFactory {
                 AnthropicLLMClient(
                     apiKey = apiKey,
                     settings = settings,
-                    httpClientFactory = retryingHttpClientFactory(),
+                    httpClientFactory = retryingHttpClientFactory(proxy),
                 )
             )
         }
         "ollama" -> MultiLLMPromptExecutor(
             OllamaClient(
-                httpClientFactory = retryingHttpClientFactory(),
+                httpClientFactory = retryingHttpClientFactory(proxy),
                 baseUrl = resolveBaseUrl("ollama", baseUrl),
             )
         )
         "openrouter" -> {
             val settings = OpenRouterClientSettings(baseUrl = resolveBaseUrl("openrouter", baseUrl))
-            val baseClient = javaHttpClient(apiKey, settings, "OpenRouterLLMClient")
+            val baseClient = javaHttpClient(apiKey, settings, "OpenRouterLLMClient", proxy)
             MultiLLMPromptExecutor(
                 OpenRouterLLMClient(settings = settings, httpClient = retryingHttpClient(delegate = baseClient))
             )
@@ -133,6 +139,7 @@ object LlmProviderFactory {
                     chatCompletionsPath = "v1/chat/completions",
                 ),
                 clientName = "OpenAICompatibleLLMClient",
+                proxy = proxy,
             )
             val debugHttp = isDebugHttpEnabled()
             // Assemble the full OpenAI-compatible workaround chain in KoogCompat:
@@ -191,10 +198,11 @@ object LlmProviderFactory {
         apiKey: String,
         settings: OpenAIBaseSettings,
         clientName: String,
+        proxy: ProxyConfig,
     ): KoogHttpClient = AbstractOpenAILLMClient.createConfiguredHttpClient(
         apiKey = apiKey,
         settings = settings,
-        httpClientFactory = JavaKoogHttpClient.Factory(),
+        httpClientFactory = ProxiedKoogHttpClientFactory(proxy),
         clientName = clientName,
     )
 

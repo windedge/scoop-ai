@@ -10,6 +10,7 @@ Scoop manifest generator based on the Koog AI Agent. Three-phase agent (research
 - `core/src/commonMain/kotlin/com/scoopai/core/ScoopManifestGenerator.kt` - main three-phase agent flow
 - `core/src/commonMain/kotlin/com/scoopai/core/agent/ScoopManifestStrategy.kt` - strategy graph (including configuration)
 - `tools/src/jvmMain/kotlin/com/scoopai/tools/llm/LlmProviderFactory.kt` - DeepSeek openai-compatible workaround
+- `tools/src/jvmMain/kotlin/com/scoopai/tools/http/ProxyConfig.kt` - scoop proxy grammar parser and `ProxyConfig` policy (System / Direct / Custom); `HttpClient.kt` (object `HttpClients`) is the single JDK HttpClient factory that applies it
 - `tools/src/jvmMain/kotlin/com/scoopai/tools/manifest/FileManifestIo.kt` - manifest writing/validation
 - `cli/src/main/kotlin/com/scoopai/cli/Main.kt` - CLI entry point
 

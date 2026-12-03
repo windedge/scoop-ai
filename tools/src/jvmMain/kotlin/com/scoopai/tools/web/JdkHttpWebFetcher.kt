@@ -6,21 +6,19 @@ import ai.koog.agents.core.tools.reflect.ToolSet
 import ai.koog.agents.core.tools.validateNotNull
 import com.scoopai.core.agent.tools.ToolCallBudget
 import com.scoopai.core.tools.api.WebFetcher
+import com.scoopai.tools.http.ProxyConfig
 import com.scoopai.tools.http.RetryingHttpClient
 import kotlinx.serialization.json.*
 import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
-import java.time.Duration
 
 @LLMDescription("Web fetching tools for reading web pages and APIs")
 class JdkHttpWebFetcher(
     /** Optional per-run budget to limit expensive tool calls. */
     private val budget: ToolCallBudget? = null,
+    val proxy: ProxyConfig = ProxyConfig.DEFAULT,
 ) : WebFetcher, ToolSet {
 
-    private val httpClient = RetryingHttpClient()
+    private val httpClient = RetryingHttpClient(proxy = proxy)
 
     // ---------------------------------------------------------------------------
     // HTTP helpers
@@ -126,17 +124,10 @@ class JdkHttpWebFetcher(
         val urlNotNull = validateNotNull(url) { "Parameter 'url' is required. Provide the URL that may redirect." }
         checkBudget("resolveRedirect", ToolCallBudget.RESOLVE_REDIRECT_LIMIT)?.let { return it }
         return try {
-            val client = HttpClient.newBuilder()
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .connectTimeout(Duration.ofSeconds(30))
-                .build()
-            val request = HttpRequest.newBuilder()
-                .uri(URI.create(urlNotNull))
-                .header("User-Agent", "scoop-ai/0.1.0")
-                .timeout(Duration.ofSeconds(60))
-                .method("HEAD", HttpRequest.BodyPublishers.noBody())
-                .build()
-            val response = client.send(request, HttpResponse.BodyHandlers.ofString())
+            val response = httpClient.head(
+                urlNotNull,
+                mapOf("User-Agent" to "scoop-ai/0.1.0"),
+            )
             val finalUri = response.uri().toString()
             buildJsonObject {
                 put("original_url", urlNotNull)

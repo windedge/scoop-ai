@@ -1,6 +1,7 @@
 package com.scoopai.tools.config
 
 import ai.koog.prompt.llm.LLModel
+import com.scoopai.tools.http.ProxyConfig
 import com.scoopai.tools.llm.LlmProviderFactory
 import com.scoopai.tools.llm.ProviderEndpoints
 
@@ -36,8 +37,9 @@ public data class ResolvedProviderConfig(
     val model: LLModel,
     val baseUrl: String?,
     val githubToken: String? = null,
+    val proxy: ProxyConfig = ProxyConfig.DEFAULT,
 ) {
-    fun createExecutor() = LlmProviderFactory.create(provider, apiKey, baseUrl, model.id)
+    fun createExecutor() = LlmProviderFactory.create(provider, apiKey, baseUrl, model.id, proxy)
 }
 
 /**
@@ -82,6 +84,7 @@ public fun resolveProviderConfig(
     flagGithubToken: String? = null,
     env: (String) -> String? = System::getenv,
     defaultProvider: String = DEFAULT_PROVIDER,
+    proxy: ProxyConfig = ProxyConfig.DEFAULT,
 ): ResolvedProviderConfig {
     val provider = flagProvider.ifBlank { env("SCOOP_AI_PROVIDER")?.ifBlank { null } ?: defaultProvider }
 
@@ -115,5 +118,6 @@ public fun resolveProviderConfig(
         model = model,
         baseUrl = baseUrl,
         githubToken = resolveGithubToken(flagGithubToken, env),
+        proxy = proxy,
     )
 }

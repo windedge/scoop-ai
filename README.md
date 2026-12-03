@@ -331,6 +331,25 @@ See [docs/providers.md](docs/providers.md) for detailed configuration instructio
 for each provider, including environment variables, default models, and known
 pitfalls.
 
+## Library usage
+
+Embedders assemble a generator with `DefaultScoopAiFactory.createGenerator(ScoopAiConfig(...))`.
+`ScoopAiConfig.proxy` selects the proxy policy for every engine HTTP client, including
+GitHub/web/cache downloads and Koog LLM requests:
+
+- `null` (default) or `ProxyConfig.System`: leave the JDK default `ProxySelector` in charge.
+- `ProxyConfig.Direct`: never use a proxy, even when JVM proxy properties are set.
+- `ProxyConfig.Custom(host, port, username, password, nonProxyHosts)`: an explicit HTTP
+  proxy; credentials are sent through `java.net.Authenticator`, never in a URL.
+
+`ScoopProxyParser.parse(raw)` converts a scoop `config.json` proxy value into a
+`ProxyConfig`. It accepts `default` / empty for `System`, `none` for `Direct`, and
+`[user:pass@]host:port` for `Custom`; invalid values return `ScoopProxyParser.Result.Invalid`
+instead of throwing. `ProxyConfig.Custom.toString()` hides credentials.
+
+The CLI keeps using JDK proxy defaults (`-Dhttp.proxyHost` / `-Dhttps.proxyHost`);
+setting `SCOOP_AI_PROXY` is not supported in this release.
+
 ## License
 
 MIT licensed. Copyright (c) 2026 windedge.

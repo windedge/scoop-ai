@@ -11,9 +11,6 @@ import com.scoopai.tools.http.RetryingHttpClient
 import com.scoopai.tools.http.RetryingHttpClient.HttpException
 import kotlinx.serialization.json.*
 import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
 import java.util.Base64
 
 @LLMDescription("GitHub API tools for gathering project information")
@@ -66,7 +63,7 @@ class JdkHttpGitHubApi(
         return validateNotNull(value) { "Parameter '$name' is required. Provide $desc." }
     }
 
-    private inline fun apiCall(operation: String, block: () -> String): String {
+    private fun apiCall(operation: String, block: () -> String): String {
         return try {
             block()
         } catch (e: Exception) {

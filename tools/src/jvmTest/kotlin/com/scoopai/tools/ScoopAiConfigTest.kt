@@ -1,5 +1,6 @@
 package com.scoopai.tools
 
+import com.scoopai.tools.http.ProxyConfig
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -23,6 +24,17 @@ class ScoopAiConfigTest {
         assertTrue(config.nonInteractive)
         assertEquals(500, config.maxIterations)
         assertFalse(config.skipDownloadConfirm)
+        assertNull(config.proxy)
+    }
+
+    @Test
+    fun `proxy can be set explicitly`() {
+        val config = ScoopAiConfig(
+            provider = "deepseek",
+            apiKey = "sk-test",
+            proxy = ProxyConfig.Direct,
+        )
+        assertEquals(ProxyConfig.Direct, config.proxy)
     }
 
     @Test

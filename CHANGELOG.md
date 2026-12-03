@@ -12,7 +12,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > the 0.1.4 artifact) were folded into the [0.1.4] section, whose "Folded
 > phase logs" subsection preserves their entries verbatim.
 
-## [0.1.24] - Unreleased
+## [0.1.25] - Unreleased
+
+### Added
+
+- proxy injection for all engine JDK HttpClient and Koog LLM clients via `ScoopAiConfig.proxy`, `ProxyConfig` and `ScoopProxyParser`, with scoop `default` / `none` / `[user:pass@]host:port` semantics
+
+### Fixed
+
+- Fix Koog ToolSet reflection failure caused by a private inline helper in JdkHttpGitHubApi
 
 ### Changed
 

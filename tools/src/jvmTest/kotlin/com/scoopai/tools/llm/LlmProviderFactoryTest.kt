@@ -1,10 +1,14 @@
 package com.scoopai.tools.llm
 
 import ai.koog.http.client.KoogHttpClient
+import ai.koog.prompt.executor.clients.LLMClient
+import ai.koog.prompt.executor.model.PromptExecutor
 import ai.koog.prompt.llm.LLMCapability
 import ai.koog.prompt.llm.LLMProvider
 import com.scoopai.core.llm.InterceptingHttpClient
 import com.scoopai.tools.config.resolveProviderConfig
+import com.scoopai.tools.http.ProxyConfig
+import java.util.ArrayDeque
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -152,6 +156,56 @@ class LlmProviderFactoryTest {
             LlmProviderFactory.create("openai-compatible", "key", baseUrl = null)
         }
         assertTrue(e.message?.contains("--base-url") == true)
+    }
+
+    private fun findProxy(executor: Any): ProxyConfig? {
+        val queue = ArrayDeque<Any>()
+        val visited = mutableSetOf<Int>()
+        queue.add(executor)
+        while (queue.isNotEmpty()) {
+            val value = queue.removeFirst()
+            if (!visited.add(System.identityHashCode(value))) continue
+            if (value is ConfiguredKoogHttpClient) return value.proxy
+            var cls: Class<*>? = value.javaClass
+            while (cls != null && cls != Any::class.java && !cls.name.startsWith("java.") && !cls.name.startsWith("kotlin.")) {
+                for (field in cls.declaredFields) {
+                    if (field.type.isPrimitive) continue
+                    field.isAccessible = true
+                    when (val child = field.get(value)) {
+                        is Map<*, *> -> queue.addAll(child.values.filterNotNull())
+                        is Collection<*> -> queue.addAll(child.filterNotNull())
+                        is KoogHttpClient -> queue.add(child)
+                        is PromptExecutor -> queue.add(child)
+                        is LLMClient -> queue.add(child)
+                    }
+                }
+                cls = cls.superclass
+            }
+        }
+        return null
+    }
+
+    @Test
+    fun `create passes proxy to every provider`() {
+        for (provider in listOf("deepseek", "openai", "openrouter", "anthropic", "ollama", "openai-compatible")) {
+            val executor = LlmProviderFactory.create(
+                provider = provider,
+                apiKey = "sk-test",
+                baseUrl = "http://127.0.0.1:1",
+                proxy = ProxyConfig.Direct,
+            )
+            assertEquals(ProxyConfig.Direct, findProxy(executor), provider)
+        }
+    }
+
+    @Test
+    fun `create defaults to System proxy`() {
+        val executor = LlmProviderFactory.create(
+            provider = "openai-compatible",
+            apiKey = "sk-test",
+            baseUrl = "http://127.0.0.1:1",
+        )
+        assertEquals(ProxyConfig.System, findProxy(executor))
     }
 
     @Test

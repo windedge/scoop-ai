@@ -1,5 +1,7 @@
 package com.scoopai.tools.cache
 
+import com.scoopai.tools.http.HttpClients
+import com.scoopai.tools.http.ProxyConfig
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.net.URI
 import java.net.http.HttpClient
@@ -29,11 +31,9 @@ private val logger = KotlinLogging.logger {}
 class ScoopCacheManager(
     private val keepCache: Boolean = true,
     private val maxDownloadBytes: Long = 1L * 1024 * 1024 * 1024, // 1GB
-    private val httpClient: HttpClient = HttpClient.newBuilder()
-        .followRedirects(HttpClient.Redirect.NORMAL)
-        .connectTimeout(Duration.ofSeconds(30))
-        .build(),
+    private val httpClient: HttpClient = HttpClients.create(),
     customCacheDir: Path? = null,
+    val proxy: ProxyConfig = ProxyConfig.DEFAULT,
 ) {
     companion object {
         /** Strip Scoop fragment (#/xxx) from URL for cache key normalization. */

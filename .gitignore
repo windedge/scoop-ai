@@ -74,3 +74,6 @@ bucket/
 
 # Local scratch space
 .scratch/
+
+# Architecture analysis notes (design docs are not committed)
+docs/analysis/

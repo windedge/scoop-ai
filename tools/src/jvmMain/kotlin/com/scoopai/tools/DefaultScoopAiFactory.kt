@@ -13,6 +13,9 @@ import com.scoopai.tools.config.ResolvedProviderConfig
 import com.scoopai.tools.config.UsedAppNameScanner
 import com.scoopai.tools.config.resolveProviderConfig
 import com.scoopai.tools.github.JdkHttpGitHubApi
+import com.scoopai.tools.http.HttpClients
+import com.scoopai.tools.http.ProxyConfig
+import com.scoopai.tools.http.RetryingHttpClient
 import com.scoopai.tools.interaction.Question
 import com.scoopai.tools.manifest.FileManifestIo
 import com.scoopai.tools.verify.ProcessScoopVerifier
@@ -87,19 +90,34 @@ object DefaultScoopAiFactory {
          */
         readManifestRefHandler: (suspend (bucket: String, name: String) -> String)? = null,
     ): ScoopManifestGenerator {
-        val resolvedConfig = resolved ?: resolveProviderConfig(
+        val configuredProxy = config.proxy
+        val resolvedBase = resolved ?: resolveProviderConfig(
             flagProvider = config.provider,
             flagApiKey = config.apiKey,
             flagBaseUrl = config.baseUrl,
             flagModel = config.model,
+            proxy = configuredProxy ?: ProxyConfig.DEFAULT,
         )
+        val resolvedConfig = if (configuredProxy != null && resolvedBase.proxy != configuredProxy) {
+            resolvedBase.copy(proxy = configuredProxy)
+        } else {
+            resolvedBase
+        }
+        val proxy = resolvedConfig.proxy
 
         if (resolvedConfig.provider == OPENAI_COMPATIBLE_PROVIDER && resolvedConfig.baseUrl == null) {
             error(OPENAI_COMPATIBLE_BASE_URL_REQUIRED)
         }
 
-        val cache = ScoopCacheManager(keepCache = config.keepCache)
-        val gitHubApi = JdkHttpGitHubApi(githubToken = config.githubToken)
+        val cache = ScoopCacheManager(
+            keepCache = config.keepCache,
+            httpClient = HttpClients.create(proxy),
+            proxy = proxy,
+        )
+        val gitHubApi = JdkHttpGitHubApi(
+            githubToken = config.githubToken,
+            httpClient = RetryingHttpClient(proxy = proxy),
+        )
         val archiveInspector = ZipArchiveInspector(cache)
         val manifestIo = FileManifestIo(
             defaultAppName = config.appName?.ifBlank { null },
@@ -114,6 +132,7 @@ object DefaultScoopAiFactory {
             askUserHandler = askUserHandler,
             questionnaireHandler = questionnaireHandler,
             skipDownloadConfirm = config.skipDownloadConfirm,
+            proxy = proxy,
         )
 
         // Install verification is always on: probe scoop unconditionally. Two

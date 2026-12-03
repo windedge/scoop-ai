@@ -1,5 +1,7 @@
 package com.scoopai.tools
 
+import com.scoopai.tools.http.ProxyConfig
+
 /**
  * Library-facing configuration for [DefaultScoopAiFactory.createGenerator].
  *
@@ -28,4 +30,6 @@ data class ScoopAiConfig(
      * reply language. Manifest data fields stay English regardless.
      */
     val replyLanguage: String? = null,
+    /** Proxy policy for engine HTTP clients. Null keeps the JDK default behavior. */
+    val proxy: ProxyConfig? = null,
 )

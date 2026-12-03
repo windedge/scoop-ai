@@ -16,6 +16,9 @@ import com.scoopai.tools.cache.ScoopCacheManager
 import com.scoopai.tools.cache.formatFileSize
 import com.scoopai.tools.github.JdkHttpGitHubApi
 import com.scoopai.tools.hash.StreamingHashComputer
+import com.scoopai.tools.http.HttpClients
+import com.scoopai.tools.http.ProxyConfig
+import com.scoopai.tools.http.RetryingHttpClient
 import com.scoopai.tools.manifest.FileManifestIo
 import com.scoopai.tools.interaction.AskUserTool
 import com.scoopai.tools.interaction.Question
@@ -55,10 +58,17 @@ object DefaultToolRegistryFactory {
      * @param nonInteractive when non-null, sets [SafeAskUser.nonInteractiveOverride]
      */
     fun create(
-        cache: ScoopCacheManager = ScoopCacheManager(),
+        proxy: ProxyConfig = ProxyConfig.DEFAULT,
+        cache: ScoopCacheManager = ScoopCacheManager(
+            httpClient = HttpClients.create(proxy),
+            proxy = proxy,
+        ),
         githubToken: String? = null,
-        gitHubApi: GitHubApi = JdkHttpGitHubApi(githubToken = githubToken),
-        webFetcher: WebFetcher = JdkHttpWebFetcher(),
+        gitHubApi: GitHubApi = JdkHttpGitHubApi(
+            githubToken = githubToken,
+            httpClient = RetryingHttpClient(proxy = proxy),
+        ),
+        webFetcher: WebFetcher = JdkHttpWebFetcher(proxy = proxy),
         manifestIo: ManifestIo = FileManifestIo(),
         extraTools: List<Tool<*, *>> = emptyList(),
         nonInteractive: Boolean? = null,
@@ -139,7 +149,7 @@ object DefaultToolRegistryFactory {
         val hashComputer = StreamingHashComputer(cache)
         val archiveInspector = ZipArchiveInspector(cache, budget = budget)
         val effectiveWebFetcher = if (webFetcher is JdkHttpWebFetcher) {
-            JdkHttpWebFetcher(budget = budget)
+            JdkHttpWebFetcher(budget = budget, proxy = proxy)
         } else {
             webFetcher
         }

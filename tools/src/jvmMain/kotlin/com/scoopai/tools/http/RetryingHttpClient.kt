@@ -28,11 +28,9 @@ open class RetryingHttpClient(
     connectTimeout: Duration = Duration.ofSeconds(30),
     private val readTimeout: Duration = Duration.ofSeconds(60),
     private val maxRetries: Int = 3,
+    val proxy: ProxyConfig = ProxyConfig.DEFAULT,
 ) {
-    private val httpClient: HttpClient = HttpClient.newBuilder()
-        .followRedirects(HttpClient.Redirect.NORMAL)
-        .connectTimeout(connectTimeout)
-        .build()
+    private val httpClient: HttpClient = HttpClients.create(proxy, connectTimeout)
 
     /**
      * Executes a GET request with retry logic.
@@ -68,6 +66,44 @@ open class RetryingHttpClient(
                     logger.warn { "[http] Attempt ${attempt + 1}/${maxRetries + 1} failed: HTTP ${response.statusCode()} for $url" }
                 } else {
                     // Client errors (4xx except 429): don't retry
+                    throw HttpException(response.statusCode(), url, response.body())
+                }
+            } catch (e: java.io.IOException) {
+                lastException = e
+                logger.warn { "[http] Attempt ${attempt + 1}/${maxRetries + 1} failed: ${e.message} for $url" }
+            }
+
+            attempt++
+            if (attempt <= maxRetries) {
+                val delayMs = calculateBackoffMs(attempt)
+                logger.info { "[http] Retrying in ${delayMs}ms..." }
+                Thread.sleep(delayMs)
+            }
+        }
+
+        throw lastException ?: HttpException(-1, url, "All retries exhausted")
+    }
+
+    /** Executes a HEAD request with the same retry policy as [get]. */
+    open fun head(url: String, headers: Map<String, String> = emptyMap()): HttpResponse<String> {
+        var lastException: Exception? = null
+        var attempt = 0
+
+        while (attempt <= maxRetries) {
+            try {
+                val requestBuilder = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .timeout(readTimeout)
+                    .method("HEAD", HttpRequest.BodyPublishers.noBody())
+                headers.forEach { (k, v) -> requestBuilder.header(k, v) }
+
+                val response = httpClient.send(requestBuilder.build(), HttpResponse.BodyHandlers.ofString())
+
+                if (response.statusCode() in 200..299) return response
+                if (response.statusCode() == 429 || response.statusCode() >= 500) {
+                    lastException = HttpException(response.statusCode(), url, response.body())
+                    logger.warn { "[http] Attempt ${attempt + 1}/${maxRetries + 1} failed: HTTP ${response.statusCode()} for $url" }
+                } else {
                     throw HttpException(response.statusCode(), url, response.body())
                 }
             } catch (e: java.io.IOException) {

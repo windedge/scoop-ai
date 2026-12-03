@@ -1,6 +1,7 @@
 package com.scoopai.tools.config
 
 import ai.koog.prompt.llm.LLMProvider
+import com.scoopai.tools.http.ProxyConfig
 import com.scoopai.tools.llm.ProviderEndpoints
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -327,6 +328,18 @@ class ResolvedProviderConfigTest {
     // ---------------------------------------------------------------
     // createExecutor
     // ---------------------------------------------------------------
+
+    @Test
+    fun `resolved config defaults to the System proxy`() {
+        val config = resolveProviderConfig(flagApiKey = "sk-test", env = emptyEnv)
+        assertEquals(ProxyConfig.System, config.proxy)
+    }
+
+    @Test
+    fun `resolved config carries an explicit proxy`() {
+        val config = resolveProviderConfig(flagApiKey = "sk-test", env = emptyEnv, proxy = ProxyConfig.Direct)
+        assertEquals(ProxyConfig.Direct, config.proxy)
+    }
 
     @Test
     fun `createExecutor builds an executor from the resolved fields without network`() {
