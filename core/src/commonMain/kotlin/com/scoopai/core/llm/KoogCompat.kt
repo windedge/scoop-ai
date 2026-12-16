@@ -13,7 +13,7 @@ import com.scoopai.core.agent.LenientStringFinishTool
  * KDoc carries the trigger and retirement conditions, replacing the manual
  * ledger that used to live in AGENTS.md.
  *
- * Three entries:
+ * Three entries plus one documented-only seam:
  * - [decorateHttpClient]: assembles the request/response workaround chain
  *   ([stripToolChoice] + the three response rewriters) on top of the shared
  *   retry-decorated HTTP client. This is the per-request protocol layer.
@@ -23,6 +23,29 @@ import com.scoopai.core.agent.LenientStringFinishTool
  * - [finishTool]: the lenient `finalize_task_result` tool that tolerates a
  *   JSON object (not only a string) as the manifest, plus the optional
  *   explanation/answered/activities protocol fields.
+ * - [koogRuntimeVersion]: runtime detection of the Koog version stamped into
+ *   exported run transcripts, so the stamp cannot go stale.
+ *
+ * ## Run transcript snapshot seam (documented here, no call to wrap)
+ *
+ * `com.scoopai.core.transcript.RunTranscript` reads the committed prompt with
+ * `context.llm.readSession { prompt }` and serializes `List<Message>` for the
+ * host, which stores the opaque string and hands it back as `priorContext` on
+ * the next run. There is nothing to intercept or decorate, so the entry exists
+ * only to keep the version coupling in one place. Facts it relies on in 1.1.1:
+ * `LLMCallEventContext.prompt` is the complete message list of the call being
+ * made (not a delta), `AIAgentLLMContextCommon.readSession` takes a cancellable
+ * read lock (`RWLock.withReadLock` -> `Mutex.lock()`), so the final snapshot may
+ * only be read from a coroutine that is still alive, and `Message` /
+ * `MessagePart` are `@Serializable` with a layout that is not part of Koog's
+ * compatibility promise.
+ *
+ * Trigger: only when the transcript feature is in use (the generator always
+ * wires it, the host may ignore it).
+ *
+ * Retire when Koog offers a public message-history API on `AIAgentContext` (no
+ * lock-sensitive read, no `Message` serialization on our side): the trimmer and
+ * the codec then work on that API and this entry disappears.
  *
  * The vendored `setupAssistSubgraphWithTask` copy
  * (`com.scoopai.core.agent.AssistSubgraphWithImagesKt`) is part of the same
@@ -119,6 +142,20 @@ public object KoogCompat {
         get() = LenientStringFinishTool()
 
     /**
+     * Version of the Koog artifacts loaded at runtime, or null when the
+     * platform hides the jar manifest (a repackaged fat jar, for example).
+     *
+     * Trigger: the transcript envelope records which Koog layout wrote it, and
+     * a hardcoded stamp goes stale the moment Koog is bumped. Decoding treats a
+     * mismatch as a warning rather than a gate, so a null here only costs
+     * diagnostics, never history.
+     *
+     * Retire when Koog exposes its own version constant.
+     */
+    public val koogRuntimeVersion: String?
+        get() = detectKoogRuntimeVersion()
+
+    /**
      * Response rewriter chain in the exact order the live factory used:
      * reasoning fallback first (so a recovered text response wins), then the
      * malformed-function-call hint (fires only on blank content), then
@@ -154,3 +191,9 @@ public object KoogCompat {
         onRetryLog = onRetryLog,
     )
 }
+
+/**
+ * Koog version from the loaded artifact metadata; the per-platform half of
+ * [KoogCompat.koogRuntimeVersion].
+ */
+internal expect fun detectKoogRuntimeVersion(): String?

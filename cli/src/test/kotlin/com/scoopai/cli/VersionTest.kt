@@ -95,4 +95,23 @@ class VersionTest {
         val result = resolveVersion("0.1.0", configuredCommit = "  commit789\n  ") { null }
         assertEquals("commit789", result.commit)
     }
+
+    // ---------------------------------------------------------------
+    // normalizeVersion - JitPack tags carry a v prefix, CLI output does not
+    // ---------------------------------------------------------------
+
+    @Test
+    fun `normalizeVersion strips a leading v prefix`() {
+        assertEquals("0.1.26", normalizeVersion("v0.1.26"))
+    }
+
+    @Test
+    fun `normalizeVersion leaves an un-prefixed version unchanged`() {
+        assertEquals("0.1.26", normalizeVersion("0.1.26"))
+    }
+
+    @Test
+    fun `normalizeVersion keeps the unknown fallback unchanged`() {
+        assertEquals("0.0.0-unknown", normalizeVersion("0.0.0-unknown"))
+    }
 }

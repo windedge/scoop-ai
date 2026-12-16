@@ -15,6 +15,7 @@ import com.scoopai.core.agent.normalizeManifest
 import com.scoopai.core.agent.formatManifestJson
 import com.scoopai.core.observer.GenerationObserver
 import com.scoopai.core.tools.api.ManifestIo
+import ai.koog.prompt.message.MessagePart
 import ai.koog.serialization.JSONLiteral
 import ai.koog.serialization.JSONObject
 import ai.koog.serialization.typeToken
@@ -2936,6 +2937,290 @@ class ScoopManifestGeneratorMockTest {
     @Test
     fun `koogToolResultToString maps null to null string`() = runBlocking {
         assertEquals("null", koogToolResultToString(null))
+    }
+
+    // =========================================================================
+    // H3: priorContext injection
+    // =========================================================================
+
+    /**
+     * Records the complete message list of every LLM call, so tests can assert
+     * what the model actually saw (the older RecordingExecutor keeps only the
+     * last message text).
+     */
+    private class FullPromptRecordingExecutor(
+        private val delegate: ai.koog.prompt.executor.model.PromptExecutor,
+    ) : ai.koog.prompt.executor.model.PromptExecutor() {
+        val recordedMessages = mutableListOf<List<ai.koog.prompt.message.Message>>()
+
+        override suspend fun execute(
+            prompt: ai.koog.prompt.Prompt,
+            model: ai.koog.prompt.llm.LLModel,
+            tools: List<ai.koog.agents.core.tools.ToolDescriptor>,
+        ): ai.koog.prompt.message.Message.Assistant {
+            recordedMessages += prompt.messages.toList()
+            return delegate.execute(prompt, model, tools)
+        }
+
+        override fun executeStreaming(
+            prompt: ai.koog.prompt.Prompt,
+            model: ai.koog.prompt.llm.LLModel,
+            tools: List<ai.koog.agents.core.tools.ToolDescriptor>,
+        ) = delegate.executeStreaming(prompt, model, tools)
+
+        override suspend fun moderate(
+            prompt: ai.koog.prompt.Prompt,
+            model: ai.koog.prompt.llm.LLModel,
+        ) = delegate.moderate(prompt, model)
+
+        override fun close() {
+            delegate.close()
+        }
+    }
+
+    private fun fdResearchOutput() = ResearchOutput(
+        status = ResearchStatus.OK,
+        project = "sharkdp/fd",
+        version = "10.2.0",
+        windows_assets = listOf(
+            WindowsAsset(
+                url = "https://github.com/sharkdp/fd/releases/download/v10.2.0/fd-v10.2.0-x86_64-pc-windows-msvc.zip",
+                architecture = "64bit",
+                asset_type = "zip",
+                source = "release_api"
+            )
+        )
+    )
+
+    private fun fdAnalyzeOutput() = AnalyzeOutput(
+        status = AnalyzeStatus.OK,
+        strategy = "portable_zip",
+        entries = listOf(
+            AssetEntry(
+                architecture = "64bit",
+                url = "https://github.com/sharkdp/fd/releases/download/v10.2.0/fd-v10.2.0-x86_64-pc-windows-msvc.zip",
+                hash = "abc123",
+            )
+        ),
+        bin = emptyList()
+    )
+
+    private val fdManifest =
+        """{"version":"10.2.0","architecture":{"64bit":{"url":"https://github.com/sharkdp/fd/releases/download/v10.2.0/fd-v10.2.0-x86_64-pc-windows-msvc.zip","hash":"abc123"}},"bin":["fd.exe"]}"""
+
+    private fun assistMockExecutor() = getMockExecutor {
+        mockLLMToolCall(
+            lenientFinishTool,
+            FinalizePayload(manifest = fdManifest, explanation = "added a shortcut"),
+        ) onRequestContains "Scoop manifest assistant"
+        mockLLMAnswer("""{"approved":true,"issues":[],"summary":"No issues found. Manifest looks good."}""") onCondition { text ->
+            text.trim().startsWith("{")
+        }
+        mockLLMAnswer("").asDefaultResponse
+    }
+
+    @Test
+    fun `priorContext from the previous run is injected into the follow-up assist`() = runBlocking {
+        val model = ai.koog.prompt.executor.clients.deepseek.DeepSeekModels.DeepSeekV4Flash
+        val transcripts = mutableListOf<String>()
+
+        // Run 1: a full generate, capturing its transcript.
+        val generateExecutor = getMockExecutor {
+            mockLLMToolCall(researchFinishTool, fdResearchOutput()) onRequestContains "RESEARCH phase"
+            mockLLMToolCall(analyzeFinishTool, fdAnalyzeOutput()) onRequestContains "ANALYSIS phase"
+            mockLLMToolCall(generateFinishTool, fdManifest) onRequestContains "GENERATE phase"
+            mockLLMAnswer("""{"approved":true,"issues":[],"summary":"No issues found. Manifest looks good."}""") onCondition { text ->
+                text.trim().startsWith("{")
+            }
+            mockLLMAnswer("").asDefaultResponse
+        }
+        ScoopManifestGenerator(
+            promptExecutor = generateExecutor,
+            model = model,
+            toolRegistry = ToolRegistry {},
+            maxIterations = 50,
+            callbacks = SessionCallbacks(onTranscript = { transcripts.add(it) }),
+        ).generate("https://github.com/sharkdp/fd")
+        val transcript = transcripts.single()
+
+        // Baseline: the same assist run without prior context.
+        val baselineRecording = FullPromptRecordingExecutor(assistMockExecutor())
+        ScoopManifestGenerator(
+            promptExecutor = baselineRecording,
+            model = model,
+            toolRegistry = ToolRegistry {},
+            maxIterations = 50,
+        ).assist(fdManifest, "add a shortcut")
+
+        // Run 2: assist with the captured transcript as prior context.
+        val recording = FullPromptRecordingExecutor(assistMockExecutor())
+        ScoopManifestGenerator(
+            promptExecutor = recording,
+            model = model,
+            toolRegistry = ToolRegistry {},
+            maxIterations = 50,
+        ).assist(fdManifest, "add a shortcut", priorContext = transcript)
+
+        val firstPrompt = recording.recordedMessages.first()
+        val baselinePrompt = baselineRecording.recordedMessages.first()
+        assertTrue(
+            firstPrompt.size > baselinePrompt.size,
+            "prior messages must be prepended (baseline=${baselinePrompt.size}, withPrior=${firstPrompt.size})",
+        )
+        val joined = firstPrompt.joinToString("\n") { it.textContent() }
+        assertTrue(joined.contains("sharkdp/fd"), "the prior research tool result must reach the model")
+        assertTrue(
+            firstPrompt.any { it.textContent().contains("RESEARCH phase") && it.textContent().contains("truncated") },
+            "the injected prior text must be trimmed",
+        )
+        val injectedCalls = firstPrompt.flatMap { it.parts.filterIsInstance<MessagePart.Tool.Call>() }
+        val injectedCallText = firstPrompt.any { message ->
+            message.parts.filterIsInstance<MessagePart.Text>().any { it.text.contains("tool_call_id") }
+        }
+        assertTrue(
+            injectedCalls.isNotEmpty() || injectedCallText,
+            "injected prior history must keep the tool call shape (native Call or tool_call_id text): $joined",
+        )
+    }
+
+    @Test
+    fun `oversized priorContext is dropped and the prompt matches a run without history`() = runBlocking {
+        val model = ai.koog.prompt.executor.clients.deepseek.DeepSeekModels.DeepSeekV4Flash
+        val hugePrior = ai.koog.prompt.dsl.prompt("previous") {
+            user("task " + "u".repeat(100))
+            repeat(20) { assistant("A".repeat(2_500)) }
+        }
+        val priorContext = com.scoopai.core.transcript.RunTranscriptCodec.encode(
+            hugePrior,
+            ai.koog.serialization.kotlinx.KotlinxSerializer(),
+        )
+        assertNull(
+            com.scoopai.core.transcript.TranscriptTrimmer.trim(hugePrior.messages),
+            "the fixture must exceed the prior context guardrail",
+        )
+
+        val baselineRecording = FullPromptRecordingExecutor(assistMockExecutor())
+        ScoopManifestGenerator(
+            promptExecutor = baselineRecording,
+            model = model,
+            toolRegistry = ToolRegistry {},
+            maxIterations = 50,
+        ).assist(fdManifest, "add a shortcut")
+
+        val recording = FullPromptRecordingExecutor(assistMockExecutor())
+        ScoopManifestGenerator(
+            promptExecutor = recording,
+            model = model,
+            toolRegistry = ToolRegistry {},
+            maxIterations = 50,
+        ).assist(fdManifest, "add a shortcut", priorContext = priorContext)
+
+        val firstPrompt = recording.recordedMessages.first()
+        assertEquals(
+            baselineRecording.recordedMessages.first().size,
+            firstPrompt.size,
+            "an oversized prior context must fail open to the current no-history behaviour",
+        )
+        assertTrue(
+            firstPrompt.none { it.textContent().contains("AAAA") },
+            "no part of the dropped prior context may reach the model",
+        )
+    }
+
+    @Test
+    fun `analyze phase sees a research web fetch result capped below 400 chars`() = runBlocking {
+        val model = ai.koog.prompt.executor.clients.deepseek.DeepSeekModels.DeepSeekV4Flash
+        val marker = "WEB_FETCH_START"
+        val page = marker + "P".repeat(600)
+        val fetchTool = object : ai.koog.agents.core.tools.SimpleTool<WebFetchArgs>(
+            argsType = typeToken<WebFetchArgs>(),
+            name = com.scoopai.core.agent.PhaseTools.FETCH_WEB_PAGE,
+            description = "web fetch stub",
+        ) {
+            override suspend fun execute(args: WebFetchArgs): String = page
+        }
+        val mock = getMockExecutor {
+            mockLLMToolCall(fetchTool, WebFetchArgs("https://example.com/page")) onRequestContains "RESEARCH phase"
+            mockLLMToolCall(researchFinishTool, fdResearchOutput()) onRequestContains marker
+            mockLLMToolCall(analyzeFinishTool, fdAnalyzeOutput()) onRequestContains "ANALYSIS phase"
+            mockLLMToolCall(generateFinishTool, fdManifest) onRequestContains "GENERATE phase"
+            mockLLMAnswer("""{"approved":true,"issues":[],"summary":"No issues found. Manifest looks good."}""") onCondition { text ->
+                text.trim().startsWith("{")
+            }
+            mockLLMAnswer("").asDefaultResponse
+        }
+        val recording = FullPromptRecordingExecutor(mock)
+        ScoopManifestGenerator(
+            promptExecutor = recording,
+            model = model,
+            toolRegistry = ToolRegistry { tools(listOf(fetchTool)) },
+            maxIterations = 50,
+        ).generate("https://github.com/sharkdp/fd")
+
+        val analyzePrompt = recording.recordedMessages.first { messages ->
+            messages.any { it.textContent().contains("ANALYSIS phase") }
+        }
+        val markerTexts = analyzePrompt.flatMap { message ->
+            message.parts.filterIsInstance<MessagePart.Text>().map { it.text }
+        }.filter { it.contains(marker) }
+        val markerResults = analyzePrompt.flatMap { message ->
+            message.parts.filterIsInstance<MessagePart.Tool.Result>().map { it.output }
+        }.filter { it.contains(marker) }
+        assertTrue(
+            markerTexts.isNotEmpty() || markerResults.isNotEmpty(),
+            "the research web fetch result must reach the analyze phase prompt",
+        )
+        markerTexts.forEach { text ->
+            val resultField = runCatching {
+                Json.parseToJsonElement(text).jsonObject["tool_result"]?.jsonPrimitive?.content
+            }.getOrNull() ?: text
+            assertTrue(resultField.length <= 400, "wrapped analyze tool_result is too long: ${resultField.length}")
+        }
+        markerResults.forEach { output ->
+            assertTrue(output.length <= 400, "analyze tool result is too long: ${output.length}")
+        }
+    }
+
+    @Serializable
+    private data class WebFetchArgs(val url: String)
+
+    @Test
+    fun `resume checkpoint wins over priorContext`() = runBlocking {
+        val model = ai.koog.prompt.executor.clients.deepseek.DeepSeekModels.DeepSeekV4Flash
+        val priorContext = com.scoopai.core.transcript.RunTranscriptCodec.encode(
+            ai.koog.prompt.dsl.prompt("previous") {
+                user("You are now in the RESEARCH phase. old task")
+            },
+            ai.koog.serialization.kotlinx.KotlinxSerializer(),
+        )
+        val resumeData = com.scoopai.core.artifacts.ResumeData(
+            fromStage = com.scoopai.core.artifacts.CheckpointResume.ResumeStage.ANALYZE,
+            runId = "prior-context-resume",
+            researchOutput = fdResearchOutput(),
+        )
+
+        val recording = FullPromptRecordingExecutor(
+            getMockExecutor {
+                mockLLMToolCall(analyzeFinishTool, fdAnalyzeOutput()) onRequestContains "ANALYSIS phase"
+                mockLLMToolCall(generateFinishTool, fdManifest) onRequestContains "GENERATE phase"
+                mockLLMAnswer("""{"approved":true,"issues":[],"summary":"No issues found. Manifest looks good."}""") onCondition { text ->
+                    text.trim().startsWith("{")
+                }
+                mockLLMAnswer("").asDefaultResponse
+            }
+        )
+        ScoopManifestGenerator(
+            promptExecutor = recording,
+            model = model,
+            toolRegistry = ToolRegistry {},
+            maxIterations = 50,
+        ).generate("https://github.com/sharkdp/fd", resumeData = resumeData, priorContext = priorContext)
+
+        val firstPrompt = recording.recordedMessages.first()
+        assertTrue(
+            firstPrompt.none { it.textContent().contains("RESEARCH phase") },
+            "a checkpoint resume must not pre-seed priorContext (restoreDefault replaces the history)",
+        )
     }
 
     private fun createTempDir(): java.io.File {

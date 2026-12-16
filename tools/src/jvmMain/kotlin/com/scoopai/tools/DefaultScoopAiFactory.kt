@@ -89,6 +89,12 @@ object DefaultScoopAiFactory {
          * (e.g. CLI) it is absent.
          */
         readManifestRefHandler: (suspend (bucket: String, name: String) -> String)? = null,
+        /**
+         * Optional listener for the end-of-run LLM transcript snapshot (opaque
+         * string, see [SessionCallbacks.onTranscript]). Forwarded to
+         * [ScoopManifestGenerator] so hosts can carry history into the next run.
+         */
+        onTranscript: ((String) -> Unit)? = null,
     ): ScoopManifestGenerator {
         val configuredProxy = config.proxy
         val resolvedBase = resolved ?: resolveProviderConfig(
@@ -156,6 +162,7 @@ object DefaultScoopAiFactory {
                 onPhase = onPhase ?: callbacks?.onPhase,
                 onPhaseOutput = onPhaseOutput ?: callbacks?.onPhaseOutput,
                 onToolActivity = onToolActivity ?: callbacks?.onToolActivity,
+                onTranscript = onTranscript ?: callbacks?.onTranscript,
             ),
             host = AssistHost(
                 saveToBucket = saveToBucketHandler ?: host?.saveToBucket,

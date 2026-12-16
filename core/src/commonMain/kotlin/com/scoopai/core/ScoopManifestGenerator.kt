@@ -3,6 +3,9 @@ package com.scoopai.core
 import ai.koog.agents.core.agent.AIAgent
 import ai.koog.agents.core.agent.GraphAIAgent
 import ai.koog.agents.core.agent.config.AIAgentConfig
+import ai.koog.agents.core.agent.config.MissingToolsConversionStrategy
+import ai.koog.agents.core.agent.config.ToolCallDescriber
+import ai.koog.agents.core.tools.ToolDescriptor
 import ai.koog.agents.core.tools.ToolRegistry
 import ai.koog.agents.features.eventHandler.feature.EventHandlerConfig
 import ai.koog.agents.features.eventHandler.feature.handleEvents
@@ -51,11 +54,46 @@ import ai.koog.agents.core.tools.ToolBase
 import ai.koog.agents.core.dsl.builder.strategy
 import ai.koog.agents.ext.agent.subgraphWithTask
 import com.scoopai.core.llm.KoogCompat
+import com.scoopai.core.transcript.RunTranscript
+import com.scoopai.core.transcript.RunTranscriptCodec
+import com.scoopai.core.transcript.TranscriptTruncation
+import com.scoopai.core.transcript.TranscriptTrimmer
+import ai.koog.prompt.Prompt
+import ai.koog.serialization.JSONSerializer
+import ai.koog.serialization.kotlinx.KotlinxSerializer
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
 private val logger = KotlinLogging.logger {}
+
+/**
+ * Missing-tools conversion that caps converted tool results before they are
+ * inlined as JSON wrappers into the next phase's prompt.
+ */
+private object TruncatingToolCallDescriber : ToolCallDescriber {
+    override fun describeToolCall(message: MessagePart.Tool.Call): String =
+        ToolCallDescriber.JSON.describeToolCall(message)
+
+    override fun describeToolResult(message: MessagePart.Tool.Result): String =
+        ToolCallDescriber.JSON.describeToolResult(
+            MessagePart.Tool.Result(
+                id = message.id,
+                tool = message.tool,
+                output = TranscriptTruncation.truncateToolResultOutput(message.output),
+                isError = message.isError,
+                cacheControl = message.cacheControl,
+            )
+        )
+}
+
+private object TruncatingMissingToolsConversionStrategy :
+    MissingToolsConversionStrategy(TruncatingToolCallDescriber) {
+    override fun convertPrompt(prompt: Prompt, tools: List<ToolDescriptor>): Prompt {
+        val toolNames = tools.map { it.name }
+        return prompt.withMessages { messages -> messages.map { convertMessage(it, toolNames) } }
+    }
+}
 
 /**
  * Koog wraps plain tool text in an escaped JSONLiteral(isString=true); unwrap it so
@@ -299,6 +337,12 @@ class ScoopManifestGenerator(
         observer.reset()
         var activePhase: String? = null
         val tokenAccumulator = TokenAccumulator()
+        // Latest-snapshot accumulator exported through callbacks.onTranscript. Wired
+        // only on the main agent: the review agent owns a single-message prompt.
+        val transcript = RunTranscript()
+
+        val serializer = KotlinxSerializer()
+        val priorMessages = resolvePriorMessages(request, resumeData, serializer)
 
         val allTools = toolRegistry.tools
         val researchTools = allTools.filter { it.name in PhaseTools.RESEARCH_TOOL_NAMES }
@@ -503,9 +547,15 @@ class ScoopManifestGenerator(
         val agentConfig = AIAgentConfig(
             prompt = prompt("chat") {
                 system(buildGeneratorSystemPrompt(replyLanguage))
+                // Prior history is pre-seeded here because GraphAIAgent's
+                // prepareContext builds the session prompt from agentConfig.prompt;
+                // every subgraph inherits it (subgraphs do not use freshHistory).
+                priorMessages.forEach { message(it) }
             },
             model = modelWithoutToolChoice,
             maxAgentIterations = maxIterations,
+            missingToolsConversionStrategy = TruncatingMissingToolsConversionStrategy,
+            serializer = serializer,
         )
 
         // When assist subgraph tools are wired in, the agent-level registry must
@@ -524,11 +574,20 @@ class ScoopManifestGenerator(
                     logPrefix = "[tool]",
                     pendingIntent = { pendingToolIntent },
                 )
+                // Both hooks see the full message list of an in-flight call; the
+                // snapshot only overwrites, never appends. Reachable on the CE path
+                // (unlike the readSession finish below).
+                onLLMCallStarting { ctx -> transcript.onPrompt(ctx) }
                 onLLMCallCompleted { ctx ->
+                    transcript.onPrompt(ctx)
                     pendingToolIntent = trackLlmCall(ctx, tokenAccumulator)
                     logLlmResponse(ctx.response, tokenAccumulator)
                 }
-                onAgentCompleted {
+                onAgentCompleted { ctx ->
+                    // Adds the last assistant reply and the finalize tool result that
+                    // the last LLM call hook could not see. Only on the non-cancelled
+                    // path: readSession takes a cancellable mutex.
+                    transcript.captureFinalSnapshot(ctx.context)
                     logger.info { "[agent] Agent completed." }
                 }
             }
@@ -562,6 +621,8 @@ class ScoopManifestGenerator(
             }
             artifacts?.let { it.markFailed("${toThrow::class.simpleName}: ${toThrow.message}") }
             throw toThrow
+        } finally {
+            publishTranscript(transcript.latest, agentConfig, callbacks.onTranscript)
         }
         val elapsed = startTime.elapsedNow().inWholeMilliseconds
 
@@ -575,13 +636,87 @@ class ScoopManifestGenerator(
         )
     }
 
+    /**
+     * Encodes the last snapshot and hands it to the host callback. Fail-open:
+     * no snapshot, no callback, or an encoding failure simply skips the export.
+     * The callback is wrapped because an exception thrown from a finally block
+     * would replace the exception in flight (including a CancellationException).
+     */
+    private fun publishTranscript(
+        prompt: Prompt?,
+        config: AIAgentConfig,
+        onTranscript: ((String) -> Unit)?,
+    ) {
+        if (prompt == null || onTranscript == null) return
+        val encoded = try {
+            RunTranscriptCodec.encode(prompt, config.serializer)
+        } catch (e: Exception) {
+            logger.debug { "[transcript] encode failed: ${e.message}" }
+            null
+        } ?: return
+        try {
+            onTranscript(encoded)
+        } catch (e: Exception) {
+            logger.debug { "[transcript] host onTranscript callback failed: ${e.message}" }
+        }
+    }
+
+    /**
+     * Decodes and trims the request's prior transcript into the message prefix
+     * the session starts from. Fail-open by construction: a checkpoint resume
+     * wins (restoreDefault replaces the whole history), and a missing, corrupt
+     * or oversized payload simply yields an empty prefix.
+     */
+    private fun resolvePriorMessages(
+        request: SessionRequest,
+        resumeData: ResumeData?,
+        serializer: JSONSerializer,
+    ): List<Message> {
+        val raw = when (request) {
+            is SessionRequest.Generate -> request.priorContext
+            is SessionRequest.Assist -> request.priorContext
+        } ?: return emptyList()
+        if (resumeData != null) {
+            logger.debug { "[resume] checkpoint resume wins over priorContext; prior history ignored" }
+            return emptyList()
+        }
+        val decoded = when (val outcome = RunTranscriptCodec.decodeOutcome(raw, serializer)) {
+            is RunTranscriptCodec.DecodeOutcome.Rejected -> {
+                logger.warn {
+                    "[transcript] stored snapshot is unusable (${outcome.reason}); " +
+                        "continuing without prior history"
+                }
+                return emptyList()
+            }
+            is RunTranscriptCodec.DecodeOutcome.Decoded -> {
+                outcome.notice?.let { notice -> logger.warn { "[transcript] $notice" } }
+                outcome.messages
+            }
+        }
+        val trimmed = TranscriptTrimmer.trim(decoded)
+        if (trimmed == null) {
+            logger.warn {
+                "[prior] transcript exceeds ${TranscriptTrimmer.PRIOR_CONTEXT_MAX_CHARS} chars after trimming; " +
+                    "continuing without prior history"
+            }
+            return emptyList()
+        }
+        return trimmed
+    }
+
     suspend fun generate(
         url: String,
         outputPath: String? = null,
         userPrompt: String? = null,
         resumeData: ResumeData? = null,
+        priorContext: String? = null,
     ): ManifestResult = runSession(
-        request = SessionRequest.Generate(url = url, outputPath = outputPath, userPrompt = userPrompt),
+        request = SessionRequest.Generate(
+            url = url,
+            outputPath = outputPath,
+            userPrompt = userPrompt,
+            priorContext = priorContext,
+        ),
         resumeData = resumeData,
     )
 
@@ -592,6 +727,7 @@ class ScoopManifestGenerator(
         evidence: String? = null,
         suggestedAppName: String? = null,
         images: List<BinaryImage> = emptyList(),
+        priorContext: String? = null,
     ): ManifestResult = runSession(
         request = SessionRequest.Assist(
             currentManifest = manifestJson,
@@ -599,6 +735,7 @@ class ScoopManifestGenerator(
             history = history,
             evidence = evidence,
             suggestedAppName = suggestedAppName,
+            priorContext = priorContext,
         ),
         images = images,
     )

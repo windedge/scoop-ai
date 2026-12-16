@@ -20,6 +20,15 @@ class SessionCallbacks(
     val onPhaseOutput: ((phaseName: String, output: String) -> Unit)? = null,
     /** Real-time tool call activity (Started / Completed / Failed). */
     val onToolActivity: ((ToolActivity) -> Unit)? = null,
+    /**
+     * Invoked once per run, from the run's `finally` block, with the opaque
+     * transcript envelope produced by `RunTranscriptCodec` (see
+     * `TranscriptTrimmer.PRIOR_CONTEXT_MAX_CHARS` / `SessionRequest.priorContext`).
+     * Synchronous by contract: the callback must not suspend and must not throw;
+     * the engine swallows exceptions so a host bug cannot replace a propagating
+     * cancellation. Fires on success, failure and cancellation alike.
+     */
+    val onTranscript: ((String) -> Unit)? = null,
 ) {
     companion object {
         /** Aggregate with every callback unset. */
@@ -37,6 +46,8 @@ class SessionCallbacks(
             private set
         var onToolActivity: ((ToolActivity) -> Unit)? = null
             private set
+        var onTranscript: ((String) -> Unit)? = null
+            private set
 
         fun onPhase(callback: ((String) -> Unit)?) {
             onPhase = callback
@@ -50,7 +61,11 @@ class SessionCallbacks(
             onToolActivity = callback
         }
 
-        fun build(): SessionCallbacks = SessionCallbacks(onPhase, onPhaseOutput, onToolActivity)
+        fun onTranscript(callback: ((String) -> Unit)?) {
+            onTranscript = callback
+        }
+
+        fun build(): SessionCallbacks = SessionCallbacks(onPhase, onPhaseOutput, onToolActivity, onTranscript)
     }
 }
 

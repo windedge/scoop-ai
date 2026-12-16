@@ -1,5 +1,6 @@
 package com.scoopai.tools
 
+import com.scoopai.core.SessionCallbacks
 import com.scoopai.tools.interaction.SafeAskUser
 import com.scoopai.tools.verify.ProcessScoopVerifier
 import org.junit.jupiter.api.AfterEach
@@ -283,5 +284,27 @@ class DefaultScoopAiFactoryTest {
                 "$fieldName must be attempted unconditionally; outcome matches the scoop probe",
             )
         }
+    }
+
+    @Test
+    fun `createGenerator forwards onTranscript into the generator callbacks`() {
+        val published = mutableListOf<String>()
+        val generator = DefaultScoopAiFactory.createGenerator(
+            config = ScoopAiConfig(
+                provider = "deepseek",
+                apiKey = "sk-fake",
+                nonInteractive = true,
+            ),
+            onTranscript = { published.add(it) },
+        )
+        val field = generator.javaClass.getDeclaredField("callbacks")
+        field.isAccessible = true
+        val callbacks = field.get(generator) as SessionCallbacks
+        callbacks.onTranscript?.invoke("snapshot")
+        assertEquals(
+            listOf("snapshot"),
+            published,
+            "hosts reach the transcript only through SessionCallbacks, so the factory must forward it",
+        )
     }
 }

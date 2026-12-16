@@ -22,6 +22,7 @@ class SessionCallbacksTest {
         assertNull(callbacks.onPhase)
         assertNull(callbacks.onPhaseOutput)
         assertNull(callbacks.onToolActivity)
+        assertNull(callbacks.onTranscript)
     }
 
     @Test
@@ -46,13 +47,38 @@ class SessionCallbacksTest {
             onToolActivity { activities.add(it) }
         }.build()
 
+        val transcripts = mutableListOf<String>()
+
+        val withTranscript = SessionCallbacks.Builder().apply {
+            onTranscript { transcripts.add(it) }
+        }.build()
+
         callbacks.onPhase?.invoke("research")
         callbacks.onPhaseOutput?.invoke("analyze", "{}")
         callbacks.onToolActivity?.invoke(ToolActivity.Started("t", "args"))
+        withTranscript.onTranscript?.invoke("""{"schema":1}""")
 
         assertEquals(listOf("research"), phases)
         assertEquals(listOf("analyze" to "{}"), outputs)
         assertTrue(activities.isNotEmpty())
+        assertEquals(listOf("""{"schema":1}"""), transcripts)
+    }
+
+    @Test
+    fun `transcript callback defaults to null`() {
+        assertNull(SessionCallbacks(onPhase = { }).onTranscript)
+        assertNull(SessionCallbacks.Builder().apply { onPhase { } }.build().onTranscript)
+    }
+
+    @Test
+    fun `builder late registration covers the transcript callback`() {
+        val builder = SessionCallbacks.Builder()
+        val transcripts = mutableListOf<String>()
+        builder.onTranscript { transcripts.add(it) }
+
+        builder.build().onTranscript?.invoke("snapshot")
+
+        assertEquals(listOf("snapshot"), transcripts)
     }
 
     @Test

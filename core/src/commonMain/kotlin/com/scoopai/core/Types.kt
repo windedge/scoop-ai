@@ -13,6 +13,11 @@ sealed interface SessionRequest {
         val url: String,
         val outputPath: String? = null,
         val userPrompt: String? = null,
+        /**
+         * Opaque transcript string of a previous run (`RunTranscriptCodec`), used
+         * as prior LLM history. Ignored when a checkpoint resume is also given.
+         */
+        val priorContext: String? = null,
     ) : SessionRequest
 
     /** Interactive manifest assist based on feedback/instructions (a user follow-up). */
@@ -23,6 +28,8 @@ sealed interface SessionRequest {
         val history: List<String> = emptyList(),
         val evidence: String? = null,
         val suggestedAppName: String? = null,
+        /** Opaque transcript string of a previous run; see [Generate.priorContext]. */
+        val priorContext: String? = null,
     ) : SessionRequest
 }
 

@@ -16,6 +16,12 @@ data class VersionInfo(
 }
 
 /**
+ * Strip the leading `v` from a tag-style version, since the Gradle version
+ * mirrors the JitPack tag name while the CLI output stays un-prefixed.
+ */
+internal fun normalizeVersion(raw: String): String = raw.removePrefix("v")
+
+/**
  * Resolve version information deterministically.
  *
  * @param configuredVersion The version string from build metadata.
@@ -70,7 +76,7 @@ object Version {
             if (stream != null) {
                 props.load(stream)
                 stream.close()
-                props.getProperty("version", "0.0.0-unknown")
+                normalizeVersion(props.getProperty("version", "0.0.0-unknown"))
             } else {
                 "0.0.0-unknown"
             }

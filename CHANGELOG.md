@@ -12,7 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > the 0.1.4 artifact) were folded into the [0.1.4] section, whose "Folded
 > phase logs" subsection preserves their entries verbatim.
 
-## [0.1.25] - Unreleased
+## [0.1.26] - Unreleased
+
+### Added
+
+- Pass the previous run's LLM transcript into follow-up sessions so cancellations and follow-up questions keep full context
+
+## [0.1.25] - 2026-12-10
 
 ### Added
 

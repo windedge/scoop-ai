@@ -20,10 +20,13 @@ Runtime workarounds kept for Koog version defects are consolidated into a single
 `core/src/commonMain/kotlin/com/scoopai/core/llm/KoogCompat.kt`, with three entry points:
 `decorateHttpClient` (HTTP interceptor chain assembly: stripToolChoice plus three response
 rewrites, enabled when openaiCompatibleOnly=true), `decorateModel` (removes the ToolChoice
-capability at runtime), and `finishTool` (internal LenientStringFinishTool). The vendored
-sibling copy `AssistSubgraphWithImages.kt` stays in place in the agent package. Trigger and
-retirement conditions for each entry are documented in its KDoc; check the KDoc entry by
-entry when upgrading Koog, and do not duplicate the list in this file.
+capability at runtime), and `finishTool` (internal LenientStringFinishTool). A fourth entry,
+`koogRuntimeVersion`, detects the loaded Koog version for the transcript stamp, and the
+transcript snapshot seam (`RunTranscript` reading `llm.readSession`, `Message`
+serialization) is documented in the same KDoc because it has nothing to decorate. The
+vendored sibling copy `AssistSubgraphWithImages.kt` stays in place in the agent package.
+Trigger and retirement conditions for each entry are documented in its KDoc; check the KDoc
+entry by entry when upgrading Koog, and do not duplicate the list in this file.
 
 Two retired entries are kept for reference:
 
