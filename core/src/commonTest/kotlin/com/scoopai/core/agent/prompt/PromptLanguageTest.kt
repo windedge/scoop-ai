@@ -34,10 +34,11 @@ class PromptLanguageTest {
             "quoted or pasted passages do not decide."
 
     private val ruleThree =
-        "3. The finalize explanation and activities parameters, ask_user question text and your tool-call " +
-            "intent lines are user-visible PROSE and follow rules 1 and 2 even though activities is a JSON " +
-            "string array. The following are ALWAYS English: manifest field values (description, notes, ...), " +
-            "phase JSON data fields (notes, alternatives, persist_targets, ...), and review issue strings."
+        "3. The finalize explanation, the no_windows_assets user_explanation and activities parameters, " +
+            "ask_user question text and your tool-call intent lines are user-visible PROSE and follow rules 1 " +
+            "and 2 even though activities is a JSON string array. The following are ALWAYS English: manifest " +
+            "field values (description, notes, ...), phase JSON data fields (notes, alternatives, " +
+            "persist_targets, ...), and review issue strings."
 
     private fun expectedSystemPrompt(ruleTwo: String): String =
         "MANDATORY reply language rules (override defaults when conflicting). " +
@@ -58,6 +59,20 @@ class PromptLanguageTest {
         assertEquals(
             expectedSystemPrompt("2. Otherwise reply in Simplified Chinese."),
             buildGeneratorSystemPrompt("Simplified Chinese"),
+        )
+    }
+
+    @Test
+    fun `user_explanation is user-visible prose not an always-English data field`() {
+        val prompt = buildGeneratorSystemPrompt("Simplified Chinese")
+        assertTrue(
+            prompt.contains("no_windows_assets user_explanation"),
+            "rule 3 must classify user_explanation as user-visible prose, got:\n$prompt",
+        )
+        val alwaysEnglish = prompt.substringAfter("The following are ALWAYS English:")
+        assertFalse(
+            alwaysEnglish.substringBefore("\n\n").contains("user_explanation"),
+            "user_explanation must not stay in the always-English list, got:\n$prompt",
         )
     }
 
@@ -219,6 +234,92 @@ class PromptLanguageTest {
     }
 
     @Test
+    fun `research and analyze prompts anchor tool-call intent to the reply language`() {
+        val language = "Simplified Chinese"
+        val tail =
+            "The instructions above are written in English only. " +
+                "The one-line intent before each tool call MUST be written in $language."
+        val research = buildResearchPrompt(samplePrefetch(), replyLanguage = language)
+        val analyze = buildAnalyzePrompt(ResearchOutput(), replyLanguage = language)
+        mapOf("research" to research, "analyze" to analyze).forEach { (name, prompt) ->
+            assertTrue(prompt.trimEnd().endsWith(tail), "$name must end with the tail anchor, got:\n$prompt")
+            assertTrue(
+                prompt.contains(
+                    "write one short sentence in $language stating what you are about to fetch or inspect, and why.",
+                ),
+                "$name must request the intent in $language, got:\n$prompt",
+            )
+        }
+    }
+
+    @Test
+    fun `research and analyze prompts open with the language rule and task reply line`() {
+        val language = "Simplified Chinese"
+        val declaration =
+            "IMPORTANT LANGUAGE RULE: You must write all of your own prose " +
+                "(including the one-line intent before each tool call) in $language. " +
+                "Everything below is written in English as instructions/examples only and does not change this rule."
+        val research = buildResearchPrompt(samplePrefetch(), replyLanguage = language)
+        val analyze = buildAnalyzePrompt(ResearchOutput(), replyLanguage = language)
+        mapOf("research" to research, "analyze" to analyze).forEach { (name, prompt) ->
+            assertTrue(
+                prompt.take(1200).contains(declaration),
+                "$name must declare the language rule at the start, got:\n${prompt.take(1200)}",
+            )
+            assertTrue(
+                prompt.contains("Reply in $language."),
+                "$name must carry the task reply line, got:\n$prompt",
+            )
+        }
+        assertTrue(
+            research.contains("Research the project at: https://github.com/sharkdp/fd\nReply in $language."),
+            "research task must request the reply language, got:\n$research",
+        )
+        assertTrue(
+            analyze.contains("## Your Task\n\nReply in $language."),
+            "analyze task must request the reply language, got:\n$analyze",
+        )
+    }
+
+    @Test
+    fun `research prompt writes user_explanation in the reply language`() {
+        val language = "Simplified Chinese"
+        val research = buildResearchPrompt(samplePrefetch(), replyLanguage = language)
+        assertTrue(
+            research.contains("write the `user_explanation` field in $language"),
+            "research prompt must require user_explanation in $language, got:\n$research",
+        )
+        assertTrue(
+            research.contains("written in the reply language"),
+            "schema description must tell the model user_explanation follows the reply language, got:\n$research",
+        )
+
+        val noLanguage = buildResearchPrompt(samplePrefetch())
+        assertFalse(
+            noLanguage.contains("write the `user_explanation` field in"),
+            "null replyLanguage must not add a language clause, got:\n$noLanguage",
+        )
+    }
+
+    @Test
+    fun `research and analyze prompts without replyLanguage keep the English instruction`() {
+        val research = buildResearchPrompt(samplePrefetch())
+        val analyze = buildAnalyzePrompt(ResearchOutput())
+        listOf("research" to research, "analyze" to analyze).forEach { (name, prompt) ->
+            assertFalse(prompt.contains("The instructions above are written in English only"), name)
+            assertFalse(prompt.contains("MUST be written in"), name)
+            assertFalse(prompt.contains("IMPORTANT LANGUAGE RULE"), name)
+            assertFalse(prompt.contains("Reply in "), name)
+            assertTrue(
+                prompt.contains(
+                    "Before each tool call, write one short sentence stating what you are about to fetch or inspect, and why.",
+                ),
+                "$name must keep the original English instruction, got:\n$prompt",
+            )
+        }
+    }
+
+    @Test
     fun `install test phrasing examples keep their user language wording`() {
         val prompt = buildAssistPrompt(assistContext(), installTestActive = true)
         assertTrue(prompt.contains("their equivalents in the user's language"), "got:\n$prompt")
@@ -235,9 +336,27 @@ class PromptLanguageTest {
         assertTrue(prompt.contains("Your output is machine-consumed JSON, not user-facing."), "got:\n$prompt")
     }
 
+    @Test
+    fun `research prompt without replyLanguage keeps the HEAD pre-collected no-call line`() {
+        val research = buildResearchPrompt(samplePrefetch())
+        val headLine = "Do NOT call: `fetchRepoInfo`, `fetchLatestRelease`, `parseGitHubUrl` " +
+            EM_DASH + " data already collected."
+        assertTrue(
+            research.contains(headLine),
+            "null replyLanguage must keep the original HEAD sentence verbatim, got:\n$research",
+        )
+    }
+
     // ---------------------------------------------------------------
     // helpers
     // ---------------------------------------------------------------
+
+    private fun samplePrefetch() = PrefetchResult(
+        isGitHub = true,
+        owner = "sharkdp",
+        repo = "fd",
+        originalUrl = "https://github.com/sharkdp/fd",
+    )
 
     private fun minimalAnalyze() = AnalyzeOutput(
         status = AnalyzeStatus.OK,

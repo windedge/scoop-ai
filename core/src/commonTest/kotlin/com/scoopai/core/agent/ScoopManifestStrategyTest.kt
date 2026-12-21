@@ -37,6 +37,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -713,149 +714,40 @@ class ScoopManifestStrategyTest {
     }
 
     // =========================================================================
-    // buildNoAssetsExplanation: deterministic engine-side synthesis for the
-    // noAssets early-finish branch. Target style is one or two short user-facing
-    // sentences: a fixed lead-in plus the FIRST sentence of alternatives/notes
-    // (no labels, no listing of the remaining field content, total capped).
+    // buildNoAssetsExplanation: the engine returns the model's user_explanation
+    // verbatim (capped), and returns null when it is missing so the host can
+    // render its localized no-assets fallback instead of fixed English text.
     // =========================================================================
 
     @Test
-    fun `buildNoAssetsExplanation keeps only the first sentence of alternatives`() {
+    fun `buildNoAssetsExplanation returns null when research has no user_explanation`() {
         val research = ResearchOutput(
             status = ResearchStatus.NO_WINDOWS_ASSETS,
             project = "linux-only/tool",
             alternatives = "Consider using WSL or a Linux VM. Cygwin may also work but is unsupported.",
+            notes = "Only Makefile build targets are provided.",
         )
 
         val explanation = buildNoAssetsExplanation(research)
 
-        assertEquals(
-            "No Windows assets found for this project (linux-only/tool). Consider using WSL or a Linux VM.",
-            explanation,
-            "explanation must keep only the first alternatives sentence",
-        )
+        assertNull(explanation, "missing user_explanation must leave explanation null for host localization")
     }
 
     @Test
-    fun `buildNoAssetsExplanation falls back to the first sentence of notes when alternatives is blank`() {
+    fun `buildNoAssetsExplanation returns the model user_explanation when present`() {
         val research = ResearchOutput(
             status = ResearchStatus.NO_WINDOWS_ASSETS,
             project = "linux-only/tool",
-            notes = "Only Makefile build targets are provided. Windows support is planned for later.",
+            alternatives = "Consider using WSL or a Linux VM.",
+            user_explanation = "该项目没有 Windows 版本，可考虑使用 WSL 或 Linux 虚拟机。",
         )
 
         val explanation = buildNoAssetsExplanation(research)
 
         assertEquals(
-            "No Windows assets found for this project (linux-only/tool). Only Makefile build targets are provided.",
+            "该项目没有 Windows 版本，可考虑使用 WSL 或 Linux 虚拟机。",
             explanation,
-            "explanation must fall back to the first notes sentence when alternatives is blank",
-        )
-    }
-
-    @Test
-    fun `buildNoAssetsExplanation returns only the lead-in when alternatives and notes are blank`() {
-        val research = ResearchOutput(
-            status = ResearchStatus.NO_WINDOWS_ASSETS,
-            project = "linux-only/tool",
-        )
-
-        val explanation = buildNoAssetsExplanation(research)
-
-        assertEquals(
-            "No Windows assets found for this project (linux-only/tool).",
-            explanation,
-        )
-    }
-
-    @Test
-    fun `buildNoAssetsExplanation truncates overlong sentences and caps the total length`() {
-        // A single alternatives sentence well past the 140-char detail budget,
-        // with no sentence boundary inside it.
-        val longSentence = "The upstream project only publishes source archives and building a Windows binary requires a self-hosted toolchain that is not available to end users."
-
-        val plain = buildNoAssetsExplanation(
-            ResearchOutput(
-                status = ResearchStatus.NO_WINDOWS_ASSETS,
-                project = "owner/repo",
-                alternatives = longSentence,
-            ),
-        )!!
-
-        // Detail is cut at a word boundary near 140 chars; the total stays
-        // under the cap, so no ellipsis yet and the tail is dropped.
-        assertTrue(plain.length <= 220, "plain explanation must stay under the total cap, got ${plain.length}: $plain")
-        assertTrue(!plain.endsWith("..."), "plain explanation must not be ellipsized, got: $plain")
-        assertTrue(
-            plain.startsWith("No Windows assets found for this project (owner/repo). The upstream project"),
-            "truncated detail must keep the sentence head, got: $plain",
-        )
-        assertTrue(!plain.contains("end users"), "truncated detail must drop the sentence tail, got: $plain")
-        assertTrue(
-            !plain.contains("Alternatives:") && !plain.contains("Notes:"),
-            "explanation must not use field labels, got: $plain",
-        )
-
-        // A very long project name pushes the assembled text past the 220-char
-        // total cap, so the whole explanation is truncated with an ellipsis.
-        val capped = buildNoAssetsExplanation(
-            ResearchOutput(
-                status = ResearchStatus.NO_WINDOWS_ASSETS,
-                project = "o/" + "p".repeat(60),
-                alternatives = longSentence,
-            ),
-        )!!
-
-        assertTrue(capped.length <= 220, "capped explanation must be at most 220 chars, got ${capped.length}")
-        assertTrue(capped.endsWith("..."), "capped explanation must end with an ellipsis, got: $capped")
-    }
-
-    @Test
-    fun `buildNoAssetsExplanation puts the project name in parentheses`() {
-        val withProject = buildNoAssetsExplanation(
-            ResearchOutput(status = ResearchStatus.NO_WINDOWS_ASSETS, project = "linux-only/tool"),
-        )!!
-        assertTrue(
-            withProject.contains("No Windows assets found for this project (linux-only/tool)."),
-            "project must be parenthesized after the lead-in, got: $withProject",
-        )
-
-        val withoutProject = buildNoAssetsExplanation(
-            ResearchOutput(status = ResearchStatus.NO_WINDOWS_ASSETS),
-        )!!
-        assertTrue(
-            !withoutProject.contains("("),
-            "blank project must not produce empty parentheses, got: $withoutProject",
-        )
-    }
-
-    @Test
-    fun `buildNoAssetsExplanation returns non-null for bare research output`() {
-        val research = ResearchOutput(status = ResearchStatus.NO_WINDOWS_ASSETS)
-
-        val explanation = buildNoAssetsExplanation(research)
-
-        assertEquals(
-            "No Windows assets found for this project.",
-            explanation,
-            "deterministic synthesis must always produce a fallback text, got: $explanation",
-        )
-    }
-
-    @Test
-    fun `buildNoAssetsExplanation does not cut the sentence at an abbreviation like e g`() {
-        val research = ResearchOutput(
-            status = ResearchStatus.NO_WINDOWS_ASSETS,
-            project = "linux-only/tool",
-            alternatives = "Check tools that support POSIX, e.g. WSL or a Linux VM. Cross-compiling is out of scope.",
-        )
-
-        val explanation = buildNoAssetsExplanation(research)
-
-        assertEquals(
-            "No Windows assets found for this project (linux-only/tool). Check tools that support POSIX, e.g. WSL or a Linux VM.",
-            explanation,
-            "the period in e.g. must not be treated as a sentence boundary",
+            "the model-provided user_explanation must be carried verbatim",
         )
     }
 

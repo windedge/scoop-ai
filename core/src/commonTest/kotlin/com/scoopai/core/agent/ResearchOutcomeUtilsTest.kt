@@ -49,11 +49,12 @@ class ResearchOutcomeUtilsTest {
     }
 
     // ---------------------------------------------------------------
-    // Blank or missing user_explanation falls back to the English join
+    // Blank or missing user_explanation yields null so the host can show
+    // its localized fallback instead of a fixed English sentence
     // ---------------------------------------------------------------
 
     @Test
-    fun `buildNoAssetsExplanation falls back to the English join when user_explanation is blank`() {
+    fun `buildNoAssetsExplanation returns null when user_explanation is blank`() {
         val research = ResearchOutput(
             status = ResearchStatus.NO_WINDOWS_ASSETS,
             project = "linux-only/tool",
@@ -63,15 +64,11 @@ class ResearchOutcomeUtilsTest {
 
         val explanation = buildNoAssetsExplanation(research)
 
-        assertEquals(
-            "No Windows assets found for this project (linux-only/tool). Consider using WSL or a Linux VM.",
-            explanation,
-            "a blank user_explanation must fall back to the deterministic English join",
-        )
+        assertNull(explanation, "a blank user_explanation must yield null so the host localizes the fallback")
     }
 
     @Test
-    fun `buildNoAssetsExplanation falls back when user_explanation is null`() {
+    fun `buildNoAssetsExplanation returns null when user_explanation is null`() {
         val research = ResearchOutput(
             status = ResearchStatus.NO_WINDOWS_ASSETS,
             project = "linux-only/tool",
@@ -80,10 +77,7 @@ class ResearchOutcomeUtilsTest {
 
         val explanation = buildNoAssetsExplanation(research)
 
-        assertEquals(
-            "No Windows assets found for this project (linux-only/tool). Only Makefile build targets are provided.",
-            explanation,
-        )
+        assertNull(explanation, "a missing user_explanation must yield null so the host localizes the fallback")
     }
 
     // ---------------------------------------------------------------

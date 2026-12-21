@@ -28,6 +28,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -3221,6 +3222,55 @@ class ScoopManifestGeneratorMockTest {
             firstPrompt.none { it.textContent().contains("RESEARCH phase") },
             "a checkpoint resume must not pre-seed priorContext (restoreDefault replaces the history)",
         )
+    }
+
+    @Test
+    fun `generate threads replyLanguage into the research and analyze prompts`() = runBlocking {
+        val model = ai.koog.prompt.executor.clients.deepseek.DeepSeekModels.DeepSeekV4Flash
+
+        suspend fun runGenerate(language: String?): FullPromptRecordingExecutor {
+            val recording = FullPromptRecordingExecutor(
+                getMockExecutor {
+                    mockLLMToolCall(researchFinishTool, fdResearchOutput()) onRequestContains "RESEARCH phase"
+                    mockLLMToolCall(analyzeFinishTool, fdAnalyzeOutput()) onRequestContains "ANALYSIS phase"
+                    mockLLMToolCall(generateFinishTool, fdManifest) onRequestContains "GENERATE phase"
+                    mockLLMAnswer("""{"approved":true,"issues":[],"summary":"No issues found. Manifest looks good."}""") onCondition { text ->
+                        text.trim().startsWith("{")
+                    }
+                    mockLLMAnswer("").asDefaultResponse
+                }
+            )
+            ScoopManifestGenerator(
+                promptExecutor = recording,
+                model = model,
+                toolRegistry = ToolRegistry {},
+                maxIterations = 50,
+                replyLanguage = language,
+            ).generate("https://github.com/sharkdp/fd")
+            return recording
+        }
+
+        fun phasePrompt(recording: FullPromptRecordingExecutor, marker: String): String =
+            recording.recordedMessages
+                .map { messages -> messages.joinToString("\n") { it.textContent() } }
+                .first { it.contains(marker) }
+
+        val language = "Simplified Chinese"
+        val localized = runGenerate(language)
+        val researchLocalized = phasePrompt(localized, "RESEARCH phase")
+        val analyzeLocalized = phasePrompt(localized, "ANALYSIS phase")
+        assertTrue(researchLocalized.contains("IMPORTANT LANGUAGE RULE"), "got:\n$researchLocalized")
+        assertTrue(researchLocalized.contains("Reply in $language."), "got:\n$researchLocalized")
+        assertTrue(analyzeLocalized.contains("IMPORTANT LANGUAGE RULE"), "got:\n$analyzeLocalized")
+        assertTrue(analyzeLocalized.contains("Reply in $language."), "got:\n$analyzeLocalized")
+
+        val neutral = runGenerate(null)
+        val researchNeutral = phasePrompt(neutral, "RESEARCH phase")
+        val analyzeNeutral = phasePrompt(neutral, "ANALYSIS phase")
+        assertFalse(researchNeutral.contains("IMPORTANT LANGUAGE RULE"), "got:\n$researchNeutral")
+        assertFalse(researchNeutral.contains("Reply in "), "got:\n$researchNeutral")
+        assertFalse(analyzeNeutral.contains("IMPORTANT LANGUAGE RULE"), "got:\n$analyzeNeutral")
+        assertFalse(analyzeNeutral.contains("Reply in "), "got:\n$analyzeNeutral")
     }
 
     private fun createTempDir(): java.io.File {

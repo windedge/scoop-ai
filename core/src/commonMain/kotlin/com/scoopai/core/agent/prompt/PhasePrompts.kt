@@ -39,10 +39,11 @@ fun buildGeneratorSystemPrompt(replyLanguage: String? = null): String {
         "When several natural languages are mixed, anchor on the sentences the user wrote themselves; " +
         "quoted or pasted passages do not decide.\n" +
         "2. $fallback\n" +
-        "3. The finalize explanation and activities parameters, ask_user question text and your tool-call " +
-        "intent lines are user-visible PROSE and follow rules 1 and 2 even though activities is a JSON " +
-        "string array. The following are ALWAYS English: manifest field values (description, notes, ...), " +
-        "phase JSON data fields (notes, alternatives, persist_targets, ...), and review issue strings."
+        "3. The finalize explanation, the no_windows_assets user_explanation and activities parameters, " +
+        "ask_user question text and your tool-call intent lines are user-visible PROSE and follow rules 1 " +
+        "and 2 even though activities is a JSON string array. The following are ALWAYS English: manifest " +
+        "field values (description, notes, ...), phase JSON data fields (notes, alternatives, " +
+        "persist_targets, ...), and review issue strings."
     return rules + "\n\n" + base + "\n\n" + ASK_USER_PLAN_RULES
 }
 
@@ -58,6 +59,21 @@ internal const val ASK_USER_PLAN_RULES: String =
 internal const val EM_DASH: String = "\u2014"
 internal const val EN_DASH: String = "\u2013"
 
+/** Language clauses for research/analyze; null [language] yields empty strings so English prompts stay byte-identical. */
+private class LanguageClauses(language: String?) {
+    val opening: String = if (language == null) "" else
+        "IMPORTANT LANGUAGE RULE: You must write all of your own prose (including the one-line intent before each tool call) " +
+            "in $language. Everything below is written in English as instructions/examples only and does not change this rule.\n\n"
+    val tailAnchor: String = if (language == null) "" else
+        "\n\nThe instructions above are written in English only. " +
+            "The one-line intent before each tool call MUST be written in $language."
+    val taskReplyLine: String = if (language == null) "" else "\nReply in $language."
+    val intentSuffix: String = if (language == null) "" else " in $language"
+    val userExplanationSuffix: String = if (language == null) "" else
+        " and write the `user_explanation` field in $language"
+    val analyzeReplyBlock: String = if (language == null) "" else "Reply in $language.\n\n"
+}
+
 /**
  * Builds the prompt for the Research phase.
  *
@@ -66,18 +82,21 @@ internal const val EN_DASH: String = "\u2013"
  *   can skip redundant API calls.
  * @param outputPath Optional output file path for the manifest.
  * @param userPrompt Optional additional user requirements.
+ * @param replyLanguage When non-null, the one-line tool-call intent is anchored to this language.
  */
-fun buildResearchPrompt(prefetch: PrefetchResult, outputPath: String? = null, userPrompt: String? = null): String {
+fun buildResearchPrompt(prefetch: PrefetchResult, outputPath: String? = null, userPrompt: String? = null, replyLanguage: String? = null): String {
     val url = prefetch.originalUrl
+    val clauses = LanguageClauses(replyLanguage)
     val task = buildString {
         append("Research the project at: $url")
+        append(clauses.taskReplyLine)
         if (outputPath != null) append("\nOutput file: $outputPath")
         if (!userPrompt.isNullOrBlank()) append("\n\n## Additional User Requirements\n$userPrompt")
     }
 
-    val basePrompt = """You are now in the RESEARCH phase. Your task is to gather information about the project using research tools (fetchRepoInfo, fetchLatestRelease, fetchAllReleases, fetchWebPage, etc).
+    val basePrompt = """${clauses.opening}You are now in the RESEARCH phase. Your task is to gather information about the project using research tools (fetchRepoInfo, fetchLatestRelease, fetchAllReleases, fetchWebPage, etc).
 
-Before each tool call, write one short sentence stating what you are about to fetch or inspect, and why.
+Before each tool call, write one short sentence${clauses.intentSuffix} stating what you are about to fetch or inspect, and why.
 
 $task
 
@@ -215,7 +234,7 @@ $task
    - **Tauri apps**: If `tauri.conf.json` exists, read `tauri.bundle.identifier` → config at `%APPDATA%/<identifier>`.
    - **Env var overrides**: If source uses an env var to override config path (e.g. `BAT_CONFIG_DIR`, `XDG_CONFIG_HOME`), record the env var name and corresponding directory in `env_targets`.
 
-8. **No Windows assets**: If after all research you find that the project has **no Windows assets at all**, set `"status": "no_windows_assets"` in your output JSON and fill the `alternatives` field.
+8. **No Windows assets**: If after all research you find that the project has **no Windows assets at all**, set `"status": "no_windows_assets"` in your output JSON and fill the `alternatives` field${clauses.userExplanationSuffix}.
 
 ## CRITICAL RULES
 
@@ -228,6 +247,7 @@ $task
 
 ${PhaseSchemas.RESEARCH_SCHEMA}"""
 
+    val languageAnchor = clauses.tailAnchor
     // Append pre-collected data section when prefetch is available for a GitHub project
     if (prefetch.isGitHub) {
         val prefetchJson = Json.encodeToString<PrefetchResult>(prefetch)
@@ -260,10 +280,10 @@ $prefetchJson
 
 You have: `fetchFileContent`, `fetchAllReleases`, `fetchWebPage`, `searchTextInArchive`, `__ask_user__`
 Do NOT call: `fetchRepoInfo`, `fetchLatestRelease`, `parseGitHubUrl` — data already collected.
-"""
+""" + languageAnchor
     }
 
-    return basePrompt
+    return basePrompt + languageAnchor
 }
 
 /**
@@ -271,12 +291,13 @@ Do NOT call: `fetchRepoInfo`, `fetchLatestRelease`, `parseGitHubUrl` — data al
  *
  * @param research The structured output from the Research phase.
  */
-fun buildAnalyzePrompt(research: ResearchOutput, userPrompt: String? = null): String {
+fun buildAnalyzePrompt(research: ResearchOutput, userPrompt: String? = null, replyLanguage: String? = null): String {
     val researchJson = kotlinx.serialization.json.Json.encodeToString(ResearchOutput.serializer(), research)
     val userReq = if (!userPrompt.isNullOrBlank()) "\n\n## Additional User Requirements\n$userPrompt" else ""
-    return """You are now in the ANALYSIS phase. Your task is to compute hashes and inspect archive contents using the analysis tools (computeSha256FromUrl, listArchiveContents, findExecutables, detectInstallerType).
+    val clauses = LanguageClauses(replyLanguage)
+    val prompt = """${clauses.opening}You are now in the ANALYSIS phase. Your task is to compute hashes and inspect archive contents using the analysis tools (computeSha256FromUrl, listArchiveContents, findExecutables, detectInstallerType).
 
-Before each tool call, write one short sentence stating what you are about to fetch or inspect, and why.
+Before each tool call, write one short sentence${clauses.intentSuffix} stating what you are about to fetch or inspect, and why.
 
 ⚠️ CRITICAL: Do NOT compute hashes for assets that already have a hash from GitHub API. The `windows_assets` JSON from the research phase already includes a `hash` field when available. If hash is present, use it directly — skip computeSha256FromUrl for that asset.
 
@@ -290,7 +311,7 @@ $researchJson
 
 ## Your Task
 
-1. **First choose the preferred installation strategy before doing deep analysis**:
+${clauses.analyzeReplyBlock}1. **First choose the preferred installation strategy before doing deep analysis**:
    - **Always prefer the LATEST version.** Do NOT downgrade to an older version just because it has a ZIP asset.
    - Within the same version, prefer portable ZIP over installer.
    - **GUI-only apps (no CLI use case at all, e.g. system tray utilities)**: you MAY omit `bin` and define only `shortcuts`.
@@ -468,6 +489,7 @@ IMPORTANT: You MUST call the analysis tools (computeSha256FromUrl, listArchiveCo
 If research did not report env_targets but you see evidence of config directories, add them yourself.
 
 ${PhaseSchemas.ANALYZE_SCHEMA}"""
+    return prompt + clauses.tailAnchor
 }
 
 /**

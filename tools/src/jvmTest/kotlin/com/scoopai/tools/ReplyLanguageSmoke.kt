@@ -14,7 +14,8 @@ import kotlin.system.exitProcess
  * (no Test suffix); run manually via gradlew :cli:runReplyLanguageSmoke
  * with SCOOP_AI_* env vars pointing at a live gateway. Prints the
  * explanation, finalize activities and tool-call intents verbatim with a CJK
- * verdict for each, in both rounds. Exits non-zero when an explanation is
+ * verdict for each, in both rounds. Intents are observed across all four phases
+ * (research, analyze, assist, repair). Exits non-zero when an explanation is
  * missing.
  *
  * Scenario 2: replyLanguage="Simplified Chinese" + a pure-URL instruction
@@ -71,13 +72,14 @@ private fun runRound(label: String, config: ScoopAiConfig, instruction: String) 
     val json = Json { ignoreUnknownKeys = true }
     var activities: List<String> = emptyList()
     val intents = mutableListOf<String>()
+    val observedPhases = setOf("research", "analyze", "assist", "repair")
     // Minimal assist round: no host tools (save/install/read-ref handlers all
     // null), no history, manifest placeholder replaced by the model.
     val generator: ScoopManifestGenerator = DefaultScoopAiFactory.createGenerator(
         config = config,
         usedAppNamesProvider = { emptySet() },
         onPhaseOutput = { phase, output ->
-            if (phase == "assist" || phase == "repair") {
+            if (phase in observedPhases) {
                 runCatching {
                     val meta = json.parseToJsonElement(output).jsonObject["_meta"]?.jsonObject
                     val nodes = meta?.get("activities")?.jsonArray

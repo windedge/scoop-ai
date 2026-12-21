@@ -276,8 +276,8 @@ fun scoopManifestStrategy(
     }
 
     // ── Finish when no Windows assets exist ──
-    // The explanation of a noAssets run can never come from an LLM finalize call,
-    // so the engine deterministically synthesizes it from the research output.
+    // A noAssets run never reaches an LLM finalize call: explanation comes from
+    // research.user_explanation, and stays null for the host's localized fallback when missing.
     val finishNoAssets by node<ResearchOutput, ManifestResult>("finishNoAssets") { research ->
         ManifestResult(
             manifest = "",

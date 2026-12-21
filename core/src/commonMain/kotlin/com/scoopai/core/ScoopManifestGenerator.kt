@@ -349,9 +349,16 @@ class ScoopManifestGenerator(
         val analyzeTools = allTools.filter { it.name in PhaseTools.ANALYZE_TOOL_NAMES }
 
         val researchPrompt: suspend (PrefetchResult) -> String =
-            { buildResearchPrompt(it, (request as? SessionRequest.Generate)?.outputPath, (request as? SessionRequest.Generate)?.userPrompt) }
+            {
+                buildResearchPrompt(
+                    it,
+                    (request as? SessionRequest.Generate)?.outputPath,
+                    (request as? SessionRequest.Generate)?.userPrompt,
+                    replyLanguage = replyLanguage,
+                )
+            }
         val analyzePrompt: suspend (ResearchOutput) -> String =
-            { buildAnalyzePrompt(it, (request as? SessionRequest.Generate)?.userPrompt) }
+            { buildAnalyzePrompt(it, (request as? SessionRequest.Generate)?.userPrompt, replyLanguage = replyLanguage) }
         // The checksums filename is cross-checked against the release assets inside
         // buildGeneratePrompt (buildChecksumsNote), which owns the ignoreCase rule.
         val generatePrompt: suspend (String, AnalyzeOutput, ResearchOutput?, List<String>) -> String =
