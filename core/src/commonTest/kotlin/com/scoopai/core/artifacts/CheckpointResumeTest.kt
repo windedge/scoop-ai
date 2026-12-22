@@ -307,6 +307,20 @@ class CheckpointResumeTest {
         val graphProps = checkpoint.graphProperties
 
         assertEquals("resume-analyze-${dir.name}", checkpoint.checkpointId)
+        assertEquals(2, checkpoint.messageHistory.size, "checkpoint history must be system + user url")
+        assertTrue(
+            checkpoint.messageHistory[0] is ai.koog.prompt.message.Message.System,
+            "system prompt must be restored from the checkpoint, got: ${checkpoint.messageHistory}",
+        )
+        assertTrue(
+            checkpoint.messageHistory[0].textContent().contains("MANDATORY reply language rules"),
+            "checkpoint system prompt must carry the generator rules",
+        )
+        assertTrue(
+            checkpoint.messageHistory[1] is ai.koog.prompt.message.Message.User,
+            "user url must follow the system prompt, got: ${checkpoint.messageHistory}",
+        )
+        assertEquals("https://github.com/owner/repo", checkpoint.messageHistory[1].textContent())
         assertNotNull(graphProps)
         assertEquals(
             path(dir.name, resumeNodePath(CheckpointResume.ResumeStage.ANALYZE)),
@@ -331,6 +345,15 @@ class CheckpointResumeTest {
         val storage = checkpoint.storage
 
         assertEquals("resume-generate-${dir.name}", checkpoint.checkpointId)
+        assertEquals(2, checkpoint.messageHistory.size, "checkpoint history must be system + user url")
+        assertTrue(
+            checkpoint.messageHistory[0] is ai.koog.prompt.message.Message.System,
+            "system prompt must be restored from the checkpoint, got: ${checkpoint.messageHistory}",
+        )
+        assertTrue(
+            checkpoint.messageHistory[1] is ai.koog.prompt.message.Message.User,
+            "user url must follow the system prompt, got: ${checkpoint.messageHistory}",
+        )
         assertNotNull(graphProps)
         assertEquals(
             path(dir.name, resumeNodePath(CheckpointResume.ResumeStage.GENERATE)),

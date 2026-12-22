@@ -15,6 +15,7 @@ import com.scoopai.core.agent.normalizeManifest
 import com.scoopai.core.agent.formatManifestJson
 import com.scoopai.core.observer.GenerationObserver
 import com.scoopai.core.tools.api.ManifestIo
+import ai.koog.prompt.message.Message
 import ai.koog.prompt.message.MessagePart
 import ai.koog.serialization.JSONLiteral
 import ai.koog.serialization.JSONObject
@@ -3184,6 +3185,195 @@ class ScoopManifestGeneratorMockTest {
 
     @Serializable
     private data class WebFetchArgs(val url: String)
+
+    @Test
+    fun `resume from ANALYZE keeps the system prompt in the first analyze call`() = runBlocking {
+        val model = ai.koog.prompt.executor.clients.deepseek.DeepSeekModels.DeepSeekV4Flash
+        val recording = FullPromptRecordingExecutor(
+            getMockExecutor {
+                mockLLMToolCall(analyzeFinishTool, fdAnalyzeOutput()) onRequestContains "ANALYSIS phase"
+                mockLLMToolCall(generateFinishTool, fdManifest) onRequestContains "GENERATE phase"
+                mockLLMAnswer("""{"approved":true,"issues":[],"summary":"No issues found. Manifest looks good."}""") onCondition { text ->
+                    text.trim().startsWith("{")
+                }
+                mockLLMAnswer("").asDefaultResponse
+            }
+        )
+        val resumeData = com.scoopai.core.artifacts.ResumeData(
+            fromStage = com.scoopai.core.artifacts.CheckpointResume.ResumeStage.ANALYZE,
+            runId = "resume-system-analyze",
+            researchOutput = fdResearchOutput(),
+        )
+        ScoopManifestGenerator(
+            promptExecutor = recording,
+            model = model,
+            toolRegistry = ToolRegistry {},
+            maxIterations = 50,
+        ).generate("https://github.com/sharkdp/fd", resumeData = resumeData)
+
+        val firstPrompt = recording.recordedMessages.first()
+        assertTrue(
+            firstPrompt.first() is Message.System,
+            "restored checkpoint must keep the generator system prompt first, got: ${firstPrompt.map { it::class.simpleName }}",
+        )
+        val systemText = firstPrompt.first().textContent()
+        assertTrue(
+            systemText.contains("MANDATORY reply language rules"),
+            "generator system prompt was lost on resume: $systemText",
+        )
+        assertTrue(
+            systemText.contains("ASK_USER QUESTIONS"),
+            "system prompt ask_user rules were lost on resume: $systemText",
+        )
+        val urlMessage = firstPrompt[1]
+        assertTrue(
+            urlMessage is Message.User,
+            "second message must be the user URL, got: $urlMessage",
+        )
+        assertEquals("https://github.com/sharkdp/fd", urlMessage.textContent())
+        assertTrue(
+            firstPrompt.none { it.textContent().contains("RESEARCH phase") },
+            "resume from ANALYZE must not rerun research: ${firstPrompt.map { it.textContent() }}",
+        )
+    }
+
+    @Test
+    fun `resume honors replyLanguage in the restored system prompt`() = runBlocking {
+        val model = ai.koog.prompt.executor.clients.deepseek.DeepSeekModels.DeepSeekV4Flash
+
+        suspend fun resumeSystemText(language: String?): String {
+            val recording = FullPromptRecordingExecutor(
+                getMockExecutor {
+                    mockLLMToolCall(analyzeFinishTool, fdAnalyzeOutput()) onRequestContains "ANALYSIS phase"
+                    mockLLMToolCall(generateFinishTool, fdManifest) onRequestContains "GENERATE phase"
+                    mockLLMAnswer("""{"approved":true,"issues":[],"summary":"No issues found. Manifest looks good."}""") onCondition { text ->
+                        text.trim().startsWith("{")
+                    }
+                    mockLLMAnswer("").asDefaultResponse
+                }
+            )
+            val resumeData = com.scoopai.core.artifacts.ResumeData(
+                fromStage = com.scoopai.core.artifacts.CheckpointResume.ResumeStage.ANALYZE,
+                runId = "resume-language-analyze",
+                researchOutput = fdResearchOutput(),
+            )
+            ScoopManifestGenerator(
+                promptExecutor = recording,
+                model = model,
+                toolRegistry = ToolRegistry {},
+                maxIterations = 50,
+                replyLanguage = language,
+            ).generate("https://github.com/sharkdp/fd", resumeData = resumeData)
+            return recording.recordedMessages.first().first { it is Message.System }.textContent()
+        }
+
+        val localized = resumeSystemText("Simplified Chinese")
+        assertTrue(
+            localized.contains("Otherwise reply in Simplified Chinese."),
+            "restored system prompt must honor replyLanguage, got: $localized",
+        )
+        val neutral = resumeSystemText(null)
+        assertTrue(
+            neutral.contains("Otherwise keep your default reply language."),
+            "restored system prompt must keep the default language fallback, got: $neutral",
+        )
+    }
+
+    @Test
+    fun `resume from GENERATE keeps the system prompt in the generate call`() = runBlocking {
+        val model = ai.koog.prompt.executor.clients.deepseek.DeepSeekModels.DeepSeekV4Flash
+        val recording = FullPromptRecordingExecutor(
+            getMockExecutor {
+                mockLLMToolCall(generateFinishTool, fdManifest) onRequestContains "GENERATE phase"
+                mockLLMAnswer("""{"approved":true,"issues":[],"summary":"No issues found. Manifest looks good."}""") onCondition { text ->
+                    text.trim().startsWith("{")
+                }
+                mockLLMAnswer("").asDefaultResponse
+            }
+        )
+        val resumeData = com.scoopai.core.artifacts.ResumeData(
+            fromStage = com.scoopai.core.artifacts.CheckpointResume.ResumeStage.GENERATE,
+            runId = "resume-system-generate",
+            researchOutput = fdResearchOutput(),
+            analyzeOutput = fdAnalyzeOutput(),
+        )
+        ScoopManifestGenerator(
+            promptExecutor = recording,
+            model = model,
+            toolRegistry = ToolRegistry {},
+            maxIterations = 50,
+        ).generate("https://github.com/sharkdp/fd", resumeData = resumeData)
+
+        // The review agent shares promptExecutor, so isolate the generate call by its phase prompt.
+        val generateCalls = recording.recordedMessages.filter { call ->
+            call.any { it.textContent().contains("GENERATE phase") }
+        }
+        assertTrue(generateCalls.isNotEmpty(), "mock must record the resumed generate call")
+        assertTrue(
+            generateCalls.all { call -> call.none { it.textContent().contains("Scoop manifest review specialist") } },
+            "phase filter must exclude the review agent prompt",
+        )
+        val generateCall = generateCalls.first()
+        assertTrue(
+            generateCall.first() is Message.System,
+            "restored GENERATE call must lead with the system prompt, got: ${generateCall.map { it::class.simpleName }}",
+        )
+        assertTrue(
+            generateCall.first().textContent().contains("MANDATORY reply language rules"),
+            "GENERATE system prompt was lost on resume: ${generateCall.first().textContent()}",
+        )
+    }
+
+    @Test
+    fun `resume system prompt matches the fresh run system prompt byte for byte`() = runBlocking {
+        val model = ai.koog.prompt.executor.clients.deepseek.DeepSeekModels.DeepSeekV4Flash
+        val language = "Simplified Chinese"
+        val freshRecording = FullPromptRecordingExecutor(
+            getMockExecutor {
+                mockLLMToolCall(researchFinishTool, fdResearchOutput()) onRequestContains "RESEARCH phase"
+                mockLLMToolCall(analyzeFinishTool, fdAnalyzeOutput()) onRequestContains "ANALYSIS phase"
+                mockLLMToolCall(generateFinishTool, fdManifest) onRequestContains "GENERATE phase"
+                mockLLMAnswer("""{"approved":true,"issues":[],"summary":"No issues found. Manifest looks good."}""") onCondition { text ->
+                    text.trim().startsWith("{")
+                }
+                mockLLMAnswer("").asDefaultResponse
+            }
+        )
+        ScoopManifestGenerator(
+            promptExecutor = freshRecording,
+            model = model,
+            toolRegistry = ToolRegistry {},
+            maxIterations = 50,
+            replyLanguage = language,
+        ).generate("https://github.com/sharkdp/fd")
+        val freshSystem = freshRecording.recordedMessages.first().first { it is Message.System }.textContent()
+
+        val resumeRecording = FullPromptRecordingExecutor(
+            getMockExecutor {
+                mockLLMToolCall(analyzeFinishTool, fdAnalyzeOutput()) onRequestContains "ANALYSIS phase"
+                mockLLMToolCall(generateFinishTool, fdManifest) onRequestContains "GENERATE phase"
+                mockLLMAnswer("""{"approved":true,"issues":[],"summary":"No issues found. Manifest looks good."}""") onCondition { text ->
+                    text.trim().startsWith("{")
+                }
+                mockLLMAnswer("").asDefaultResponse
+            }
+        )
+        val resumeData = com.scoopai.core.artifacts.ResumeData(
+            fromStage = com.scoopai.core.artifacts.CheckpointResume.ResumeStage.ANALYZE,
+            runId = "resume-system-parity",
+            researchOutput = fdResearchOutput(),
+        )
+        ScoopManifestGenerator(
+            promptExecutor = resumeRecording,
+            model = model,
+            toolRegistry = ToolRegistry {},
+            maxIterations = 50,
+            replyLanguage = language,
+        ).generate("https://github.com/sharkdp/fd", resumeData = resumeData)
+        val resumeSystem = resumeRecording.recordedMessages.first().first { it is Message.System }.textContent()
+
+        assertEquals(freshSystem, resumeSystem, "resumed system prompt must match the fresh-run system prompt byte for byte")
+    }
 
     @Test
     fun `resume checkpoint wins over priorContext`() = runBlocking {

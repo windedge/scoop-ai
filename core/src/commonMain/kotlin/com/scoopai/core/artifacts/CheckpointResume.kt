@@ -15,6 +15,7 @@ import com.scoopai.core.agent.AnalyzeOutput
 import com.scoopai.core.agent.ResearchOutput
 import com.scoopai.core.agent.SCOOP_MANIFEST_STRATEGY_NAME
 import com.scoopai.core.agent.phaseJson
+import com.scoopai.core.agent.prompt.buildGeneratorSystemPrompt
 import kotlinx.serialization.json.Json
 import java.io.File
 import kotlin.time.Clock
@@ -167,9 +168,13 @@ data class ResumeData(
      * The checkpoint targets the finalizeTask node of the phase before [fromStage],
      * so Koog's graph engine skips all completed phases.
      *
+     * [AgentCheckpointData.messageHistory] is `[System(generator rules), User(url)]`: Koog restoreDefault replaces the prompt
+     * with it, so the checkpoint carries the system prompt; RunTranscriptCodec.encode strips System so it never leaks to prior.
+     *
      * @param url The original URL being generated.
+     * @param replyLanguage UI language name for the MANDATORY reply language rules, or null.
      */
-    fun toAgentCheckpointData(url: String): AgentCheckpointData {
+    fun toAgentCheckpointData(url: String, replyLanguage: String? = null): AgentCheckpointData {
         val time = Clock.System.now()
 
         val (lastOutput, storageMap) = when (fromStage) {
@@ -203,6 +208,7 @@ data class ResumeData(
             checkpointId = "resume-${fromStage.name.lowercase()}-${runId}",
             createdAt = time,
             messageHistory = listOf(
+                Message.System(buildGeneratorSystemPrompt(replyLanguage), metaInfo = RequestMetaInfo(time)),
                 Message.User(url, metaInfo = RequestMetaInfo(time)),
             ),
             version = 0,

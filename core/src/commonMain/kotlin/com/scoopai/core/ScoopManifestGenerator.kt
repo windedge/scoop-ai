@@ -603,7 +603,7 @@ class ScoopManifestGenerator(
         val result: ManifestResult = try {
             if (resumeData != null && request is SessionRequest.Generate) {
                 logger.info { "[resume] Resuming from ${resumeData.fromStage} using runId=${resumeData.runId}" }
-                val checkpoint = resumeData.toAgentCheckpointData(request.url)
+                val checkpoint = resumeData.toAgentCheckpointData(request.url, replyLanguage)
                 Persistence.runFromCheckpoint(
                     agent = agent,
                     input = request,
